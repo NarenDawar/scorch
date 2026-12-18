@@ -1,0 +1,15 @@
+execute if score #one probe matches 1 run scoreboard players add q7_exec probe 1
+execute if score #one probe matches 1 run scoreboard players add q7_exec probe 1
+execute if score #one probe matches 1 run scoreboard players add q7_exec probe 1
+execute if score #one probe matches 1 run scoreboard players add q7_exec probe 1
+execute if score #one probe matches 1 run scoreboard players add q7_exec probe 1
+execute if score #one probe matches 1 run scoreboard players add q7_exec probe 1
+execute if score #one probe matches 1 run scoreboard players add q7_exec probe 1
+execute if score #one probe matches 1 run scoreboard players add q7_exec probe 1
+execute if score #one probe matches 1 run scoreboard players add q7_exec probe 1
+execute if score #one probe matches 1 run scoreboard players add q7_exec probe 1
+execute if score #one probe matches 1 run scoreboard players add q7_exec probe 1
+execute if score #one probe matches 1 run scoreboard players add q7_exec probe 1
+execute if score #one probe matches 1 run scoreboard players add q7_exec probe 1
+execute if score #one probe matches 1 run scoreboard players add q7_exec probe 1
+execute if score #one probe matches 1 run scoreboard players add q7_exec probe 1
