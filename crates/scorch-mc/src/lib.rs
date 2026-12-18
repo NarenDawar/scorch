@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+pub mod probe;
 pub mod rcon;
 pub mod server;
 
