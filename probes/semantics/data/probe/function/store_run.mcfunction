@@ -1,0 +1,15 @@
+execute store result score q16_s probe run scoreboard players add q16_n probe 1
+execute store result score q16_s probe run scoreboard players add q16_n probe 1
+execute store result score q16_s probe run scoreboard players add q16_n probe 1
+execute store result score q16_s probe run scoreboard players add q16_n probe 1
+execute store result score q16_s probe run scoreboard players add q16_n probe 1
+execute store result score q16_s probe run scoreboard players add q16_n probe 1
+execute store result score q16_s probe run scoreboard players add q16_n probe 1
+execute store result score q16_s probe run scoreboard players add q16_n probe 1
+execute store result score q16_s probe run scoreboard players add q16_n probe 1
+execute store result score q16_s probe run scoreboard players add q16_n probe 1
+execute store result score q16_s probe run scoreboard players add q16_n probe 1
+execute store result score q16_s probe run scoreboard players add q16_n probe 1
+execute store result score q16_s probe run scoreboard players add q16_n probe 1
+execute store result score q16_s probe run scoreboard players add q16_n probe 1
+execute store result score q16_s probe run scoreboard players add q16_n probe 1
