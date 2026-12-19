@@ -51,8 +51,8 @@ cargo run -p scorch-mc -- setup
 cargo test -p scorch-mc --test realgame -- --ignored
 ```
 
-Real-game status: **pending** (mirrors the simulator until run against a live
-server).
+Real-game status: **passing** on Minecraft Java 26.4.1 (2026-12-18): `sum_squares`
+and every `arith` expectation match both the expected values and the simulator.
 
 ## Milestone status
 
