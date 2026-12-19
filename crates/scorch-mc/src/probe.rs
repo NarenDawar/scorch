@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use crate::McServer;
 
-const HOLDERS: [&str; 42] = [
+const HOLDERS: [&str; 49] = [
     "q1_a",
     "q1_b",
     "q1_c",
@@ -48,6 +48,13 @@ const HOLDERS: [&str; 42] = [
     "q14_x",
     "q15_unless",
     "q15_eq",
+    "q16_n",
+    "q16_m",
+    "q17_a",
+    "q17_b",
+    "q17_c",
+    "q17_d",
+    "q17_e",
 ];
 
 const GAMERULE: &str = "max_command_sequence_length";
@@ -88,6 +95,13 @@ pub fn run(server: &mut McServer, repo_root: &Path) -> io::Result<Vec<(String, S
         "count_comment",
         "chain_if",
         "unless_score",
+        "store_run",
+        "store_cond",
+        "fail_run",
+        "fail_chain2",
+        "fail_chain1",
+        "fail_store",
+        "ok_chain3",
     ] {
         cmd(server, &mut rows, &format!("function probe:{function}"))?;
     }
@@ -134,7 +148,7 @@ mod tests {
 
     #[test]
     fn holder_list_complete() {
-        assert_eq!(HOLDERS.len(), 42);
+        assert_eq!(HOLDERS.len(), 49);
         let unique: HashSet<&str> = HOLDERS.into_iter().collect();
         assert_eq!(unique.len(), HOLDERS.len());
     }
