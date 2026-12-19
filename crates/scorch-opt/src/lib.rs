@@ -2,14 +2,18 @@ use std::collections::HashMap;
 
 use scorch_ir::{Function, InstKind, Module, Terminator, Value};
 
+pub mod cfg;
 pub mod dce;
 pub mod fold;
 pub mod manager;
 pub mod purity;
+pub mod sccp;
 pub mod simplify;
 
+pub use cfg::SimplifyCfg;
 pub use dce::Dce;
 pub use fold::Fold;
+pub use sccp::Sccp;
 pub use simplify::Simplify;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
