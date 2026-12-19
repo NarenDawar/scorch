@@ -79,9 +79,6 @@ fn tail_paste(files: &mut BTreeMap<String, Vec<String>>) {
         if commands > 6 {
             continue;
         }
-        if commands > 3 && in_call_cycle(files, target) {
-            continue;
-        }
         let replacement = target_lines.clone();
         if let Some(lines) = files.get_mut(&name) {
             lines.splice(index..=index, replacement);
@@ -166,38 +163,7 @@ fn commutative_swaps(files: &mut BTreeMap<String, Vec<String>>) {
     }
 }
 
-fn called_functions(files: &BTreeMap<String, Vec<String>>, name: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let Some(lines) = files.get(name) else {
-        return out;
-    };
-    for line in lines {
-        if !is_command(line) {
-            continue;
-        }
-        let tokens: Vec<&str> = line.split_whitespace().collect();
-        for pair in tokens.windows(2) {
-            if pair[0] == "function" {
-                out.push(pair[1].to_string());
-            }
-        }
-    }
-    out
-}
 
-fn in_call_cycle(files: &BTreeMap<String, Vec<String>>, name: &str) -> bool {
-    let mut seen = BTreeSet::new();
-    let mut stack = called_functions(files, name);
-    while let Some(next) = stack.pop() {
-        if next == name {
-            return true;
-        }
-        if seen.insert(next.clone()) {
-            stack.extend(called_functions(files, &next));
-        }
-    }
-    false
-}
 
 fn forward_calls(files: &mut BTreeMap<String, Vec<String>>) {
     let forward: BTreeMap<String, String> = files

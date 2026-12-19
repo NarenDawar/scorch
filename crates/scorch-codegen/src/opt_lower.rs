@@ -533,8 +533,14 @@ export fn f() {
     score("#x", "o") = i;
     score("#y", "o") = n;
     score("#z", "o") = 0;
+    score("#p", "o") = n;
+    score("#q", "o") = i;
+    score("#r", "o") = n;
+    score("#t", "o") = i;
 }
 "##;
+        // The exit is long enough (> 6 commands) that the header is not
+        // duplicated by tail paste, so it keeps its own file.
         let (module, map) = compile_o2(src);
         let names = Names::new("d", &module);
         let f = &module.funcs[0];
