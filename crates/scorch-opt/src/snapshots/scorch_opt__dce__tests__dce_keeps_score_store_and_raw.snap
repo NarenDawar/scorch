@@ -1,0 +1,23 @@
+---
+source: crates/scorch-opt/src/dce.rs
+assertion_line: 127
+expression: "before_after(&before, &after)"
+---
+=== before ===
+fn f() -> unit
+b0():
+  v0 = iconst 1
+  score_store "#a" "o", v0
+  raw "say hi"
+  v1 = score_load "#a" "o"
+  v2 = raw_test "entity @s"
+  ret
+=== after ===
+fn f() -> unit
+b0():
+  v0 = iconst 1
+  score_store "#a" "o", v0
+  raw "say hi"
+  v1 = score_load "#a" "o"
+  v2 = raw_test "entity @s"
+  ret

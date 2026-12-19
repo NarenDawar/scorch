@@ -1,0 +1,19 @@
+---
+source: crates/scorch-opt/src/simplify.rs
+assertion_line: 229
+expression: "before_after(&before, &after)"
+---
+=== before ===
+fn f(v0: int) -> int
+b0(v0: int):
+  v1 = div v0, v0
+  v2 = rem v0, v0
+  v3 = add v1, v2
+  ret v3
+=== after ===
+fn f(v0: int) -> int
+b0(v0: int):
+  v1 = div v0, v0
+  v2 = rem v0, v0
+  v3 = add v1, v2
+  ret v3

@@ -1,0 +1,32 @@
+---
+source: crates/scorch-opt/src/dce.rs
+assertion_line: 190
+expression: "before_after(&before, &after)"
+---
+=== before ===
+fn f(v0: bool) -> int
+b0(v0: bool):
+  v1 = iconst 0
+  br v0, b1(), b2()
+b1():
+  v2 = iconst 1
+  jump b3(v2)
+b2():
+  v3 = iconst 2
+  jump b3(v3)
+b3(v4: int):
+  v5 = iconst 1
+  v6 = add v4, v5
+  v7 = iconst 0
+  ret v7
+=== after ===
+fn f(v0: bool) -> int
+b0(v0: bool):
+  br v0, b1(), b2()
+b1():
+  jump b3()
+b2():
+  jump b3()
+b3():
+  v7 = iconst 0
+  ret v7
