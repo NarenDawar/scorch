@@ -6,6 +6,7 @@ use scorch_syntax::ast::{
 use scorch_syntax::diag::Diagnostic;
 use scorch_syntax::span::Span;
 
+use crate::arith::{self, ArithOp};
 use crate::{Binding, Callee, FuncId, FuncInfo, LocalId, Sema, Ty, callgraph};
 
 fn ty_from(t: TypeName) -> Ty {
@@ -20,37 +21,6 @@ fn ty_str(t: Ty) -> &'static str {
         Ty::Int => "int",
         Ty::Bool => "bool",
         Ty::Unit => "unit",
-    }
-}
-
-fn floor_div(a: i32, b: i32) -> i32 {
-    if b == 0 {
-        return a;
-    }
-    if a == i32::MIN && b == -1 {
-        return i32::MIN;
-    }
-    let q = a / b;
-    let r = a % b;
-    if r != 0 && ((r < 0) != (b < 0)) {
-        q - 1
-    } else {
-        q
-    }
-}
-
-fn floor_mod(a: i32, b: i32) -> i32 {
-    if b == 0 {
-        return a;
-    }
-    if a == i32::MIN && b == -1 {
-        return 0;
-    }
-    let r = a % b;
-    if r != 0 && ((r < 0) != (b < 0)) {
-        r + b
-    } else {
-        r
     }
 }
 
@@ -594,11 +564,11 @@ impl<'a> Checker<'a> {
                     return None;
                 }
                 let val = match op {
-                    BinOp::Add => lv.val.wrapping_add(rv.val),
-                    BinOp::Sub => lv.val.wrapping_sub(rv.val),
-                    BinOp::Mul => lv.val.wrapping_mul(rv.val),
-                    BinOp::Div => floor_div(lv.val, rv.val),
-                    BinOp::Rem => floor_mod(lv.val, rv.val),
+                    BinOp::Add => arith::apply(ArithOp::Add, lv.val, rv.val),
+                    BinOp::Sub => arith::apply(ArithOp::Sub, lv.val, rv.val),
+                    BinOp::Mul => arith::apply(ArithOp::Mul, lv.val, rv.val),
+                    BinOp::Div => arith::apply(ArithOp::Div, lv.val, rv.val),
+                    BinOp::Rem => arith::apply(ArithOp::Rem, lv.val, rv.val),
                     _ => unreachable!(),
                 };
                 Some(CVal {

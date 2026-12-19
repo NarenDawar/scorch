@@ -1,4 +1,5 @@
 pub mod build;
+pub mod interp;
 pub mod ir;
 pub mod print;
 pub mod verify;
