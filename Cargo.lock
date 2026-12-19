@@ -118,6 +118,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "scorch-codegen"
+version = "0.1.0"
+dependencies = [
+ "insta",
+ "scorch-ir",
+ "scorch-sema",
+ "scorch-syntax",
+]
+
+[[package]]
 name = "scorch-ir"
 version = "0.1.0"
 dependencies = [

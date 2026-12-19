@@ -1,0 +1,18 @@
+---
+source: crates/scorch-codegen/src/lower.rs
+assertion_line: 345
+expression: render(&out)
+---
+d:__/f0/b0
+  scoreboard players operation $f0.v0 __d = $f0.p0 __d
+  scoreboard players operation $f0.v1 __d = $f0.p1 __d
+  execute if score $f0.v0 __d matches 1 run return run function d:__/f0/b1
+  function d:__/f0/e0
+d:__/f0/b1
+  scoreboard players operation $f0.v2 __d = $f0.v1 __d
+  function d:__/f0/b2
+d:__/f0/b2
+  scoreboard players operation $f0.ret __d = $f0.v2 __d
+d:__/f0/e0
+  scoreboard players operation $f0.v2 __d = $f0.v0 __d
+  function d:__/f0/b2
