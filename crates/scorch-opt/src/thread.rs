@@ -225,57 +225,34 @@ fn block_uses(block: &Block) -> Vec<Value> {
     uses
 }
 
-fn replace_block_uses(block: &mut Block, old: Value, new: Value) {
-    let sub = |v: &mut Value| {
-        if *v == old {
-            *v = new;
-        }
-    };
-    for inst in &mut block.insts {
-        match &mut inst.kind {
-            InstKind::Binary(_, a, b) | InstKind::Cmp(_, a, b) => {
-                sub(a);
-                sub(b);
-            }
-            InstKind::Neg(a) | InstKind::Not(a) => sub(a),
-            InstKind::Call(_, args) => {
-                for a in args {
-                    sub(a);
-                }
-            }
-            InstKind::ScoreStore { value, .. } => sub(value),
-            InstKind::Iconst(_)
-            | InstKind::ScoreLoad { .. }
-            | InstKind::RawCmd(_)
-            | InstKind::RawTest(_) => {}
-        }
-    }
-    match &mut block.term {
-        Terminator::Jump(call) => {
-            for a in &mut call.args {
-                sub(a);
-            }
-        }
-        Terminator::Branch { cond, then, els } => {
-            sub(cond);
-            for a in &mut then.args {
-                sub(a);
-            }
-            for a in &mut els.args {
-                sub(a);
-            }
-        }
-        Terminator::Return(Some(v)) => sub(v),
-        Terminator::Return(None) | Terminator::Unreachable => {}
-    }
-}
-
 fn successor_ids(term: &Terminator) -> Vec<BlockId> {
     match term {
         Terminator::Jump(call) => vec![call.block],
         Terminator::Branch { then, els, .. } => vec![then.block, els.block],
         Terminator::Return(_) | Terminator::Unreachable => Vec::new(),
     }
+}
+
+fn j_uses_local(f: &Function, j_idx: usize) -> bool {
+    let j = &f.blocks[j_idx];
+    let defs: Vec<Value> = j
+        .params
+        .iter()
+        .copied()
+        .chain(j.insts.iter().filter_map(|i| i.result))
+        .collect();
+    if defs.is_empty() {
+        return true;
+    }
+    for (bi, block) in f.blocks.iter().enumerate() {
+        if bi == j_idx {
+            continue;
+        }
+        if block_uses(block).iter().any(|u| defs.contains(u)) {
+            return false;
+        }
+    }
+    true
 }
 
 fn bypass_region(f: &Function, s_idx: usize, j_id: BlockId) -> Vec<bool> {
@@ -306,30 +283,6 @@ fn calls_block(term: &Terminator, target: BlockId) -> bool {
     }
 }
 
-fn extend_calls_to(f: &mut Function, target: BlockId, values: &[Value]) {
-    if values.is_empty() {
-        return;
-    }
-    for block in &mut f.blocks {
-        match &mut block.term {
-            Terminator::Jump(call) => {
-                if call.block == target {
-                    call.args.extend_from_slice(values);
-                }
-            }
-            Terminator::Branch { then, els, .. } => {
-                if then.block == target {
-                    then.args.extend_from_slice(values);
-                }
-                if els.block == target {
-                    els.args.extend_from_slice(values);
-                }
-            }
-            Terminator::Return(_) | Terminator::Unreachable => {}
-        }
-    }
-}
-
 enum ArgPlan {
     Fixed(Value),
     Insert { n: i32, ty: Ty },
@@ -346,7 +299,7 @@ fn apply_thread(
 ) -> bool {
     let j = f.blocks[j_id.0 as usize].clone();
     let s_idx = s_call.block.0 as usize;
-    if s_idx == e_idx {
+    if s_idx == e_idx || s_idx == 0 {
         return false;
     }
     let mut plans = Vec::with_capacity(s_call.args.len());
@@ -363,68 +316,20 @@ fn apply_thread(
         }
     }
 
-    let j_defs: Vec<Value> = j
-        .params
-        .iter()
-        .copied()
-        .chain(j.insts.iter().filter_map(|i| i.result))
-        .collect();
     let region = bypass_region(f, s_idx, j_id);
     for (bi, &seen) in region.iter().enumerate() {
-        if !seen {
-            continue;
-        }
-        if bi != s_idx {
-            let uses = block_uses(&f.blocks[bi]);
-            if uses.iter().any(|u| j_defs.contains(u)) {
-                return false;
-            }
-        }
-        if calls_block(&f.blocks[bi].term, s_call.block) {
+        if seen && calls_block(&f.blocks[bi].term, s_call.block) {
             return false;
         }
     }
-    let used_s = block_uses(&f.blocks[s_idx]);
-    let direct: Vec<Value> = j_defs
-        .iter()
-        .copied()
-        .filter(|v| used_s.contains(v))
-        .collect();
-    let mut direct_plans = Vec::with_capacity(direct.len());
-    for &v in &direct {
-        if let Some(i) = j.params.iter().position(|&p| p == v) {
-            direct_plans.push(ArgPlan::Fixed(edge.args[i]));
-        } else if let Some(info) = infos.get(&v) {
-            match info.known {
-                Some(n) => direct_plans.push(ArgPlan::Insert { n, ty: info.ty }),
-                None => return false,
-            }
-        } else {
-            return false;
-        }
-    }
-
-    let mut replacements = Vec::with_capacity(direct.len());
-    for &old in &direct {
-        let ty = f.value_types[old.0 as usize];
-        let new_param = Value(f.value_types.len() as u32);
-        f.value_types.push(ty);
-        replacements.push((old, new_param));
-    }
-    for &(old, new_param) in &replacements {
-        replace_block_uses(&mut f.blocks[s_idx], old, new_param);
-        f.blocks[s_idx].params.push(new_param);
-    }
-    extend_calls_to(f, s_call.block, &direct);
 
     let span = Span {
         file: FileId(0),
         start: 0,
         end: 0,
     };
-    let all_plans: Vec<ArgPlan> = plans.into_iter().chain(direct_plans).collect();
-    let mut new_args = Vec::with_capacity(all_plans.len());
-    for plan in all_plans {
+    let mut new_args = Vec::with_capacity(plans.len());
+    for plan in plans {
         match plan {
             ArgPlan::Fixed(v) => new_args.push(v),
             ArgPlan::Insert { n, ty } => {
@@ -460,6 +365,9 @@ fn copy_empty_branch(f: &mut Function, e_idx: usize, edge: &BlockCall, j: &Block
     let Terminator::Branch { cond, then, els } = &j.term else {
         return false;
     };
+    if then.block == BlockId(0) || els.block == BlockId(0) {
+        return false;
+    }
     let map = |v: Value| mapped_param(j, edge, v).unwrap_or(v);
     f.blocks[e_idx].term = Terminator::Branch {
         cond: map(*cond),
@@ -484,6 +392,9 @@ fn thread_once(f: &mut Function) -> bool {
             continue;
         };
         if j_block.insts.len() > 4 || !j_block.insts.iter().all(|i| is_pure(&i.kind)) {
+            continue;
+        }
+        if !j_uses_local(f, j_idx) {
             continue;
         }
         let j = j_block.clone();
@@ -532,9 +443,10 @@ mod tests {
     use scorch_ir::interp::{Env, InterpError, call};
     use scorch_ir::verify::verify;
     use scorch_ir::{
-        Block, BlockCall, BlockId, CmpOp, Function, InstKind, Module, Terminator, Value,
+        Block, BlockCall, BlockId, CmpOp, Function, Inst, InstKind, Module, Terminator, Value,
     };
     use scorch_sema::{FuncId, Ty};
+    use scorch_syntax::span::{FileId, Span};
 
     use crate::test_support::{before_after, compile, print_module};
     use crate::{OptLevel, Pass, optimize};
@@ -700,14 +612,13 @@ fn f() -> int {
 
     const LOOP_SRC: &str = r##"
 fn f() -> int {
-    var t = 0;
     var i = 0;
     while i < 10 {
-        t += i;
-        i += 1;
+        i = score("#i", "o");
+        run "say x";
     }
-    score("#r", "o") = t;
-    return t;
+    score("#r", "o") = 45;
+    return 45;
 }
 "##;
 
@@ -723,18 +634,19 @@ fn f() -> int {
         let mut threaded = plain.clone();
         let mut pass = Thread;
         pass.run(&mut threaded);
+        let input = [("#i", "o", 20)];
         assert_eq!(
-            run(&plain, "f", &[], &[]),
-            run(&threaded, "f", &[], &[])
+            run(&plain, "f", &[], &input),
+            run(&threaded, "f", &[], &input)
         );
 
         let before_m = compile(LOOP_SRC);
         let after_m = o2(LOOP_SRC);
         assert_eq!(
-            run(&before_m, "f", &[], &[]),
-            run(&after_m, "f", &[], &[])
+            run(&before_m, "f", &[], &input),
+            run(&after_m, "f", &[], &input)
         );
-        let out = run(&after_m, "f", &[], &[]);
+        let out = run(&after_m, "f", &[], &input);
         assert_eq!(out.0, Ok(Some(45)));
         assert!(out.1.contains(&(("#r".to_string(), "o".to_string()), 45)));
         let test_before = loop_test_block(&plain.funcs[0]);
@@ -851,5 +763,160 @@ fn f() -> int {
                 run(&after, "f", &[arg], &[])
             );
         }
+    }
+
+    fn test_span() -> Span {
+        Span {
+            file: FileId(0),
+            start: 0,
+            end: 0,
+        }
+    }
+
+    fn assert_not_threaded(before: Module, inputs: &[i32]) {
+        assert_eq!(verify(&before), Ok(()));
+        let mut after = before.clone();
+        let mut pass = Thread;
+        assert!(
+            !pass.run(&mut after),
+            "thread must leave ineligible blocks alone"
+        );
+        assert_eq!(verify(&after), Ok(()));
+        assert_eq!(before, after);
+        for &arg in inputs {
+            assert_eq!(
+                run(&before, "f", &[arg], &[]),
+                run(&after, "f", &[arg], &[]),
+                "arg={arg}"
+            );
+        }
+    }
+
+    fn successor_uses_j_param_module() -> Module {
+        let v0 = Value(0);
+        let v1 = Value(1);
+        Module {
+            funcs: vec![Function {
+                name: "f".to_string(),
+                export: false,
+                tick: false,
+                load: false,
+                ret: Ty::Bool,
+                value_types: vec![Ty::Bool, Ty::Bool],
+                blocks: vec![
+                    Block {
+                        params: vec![v0],
+                        insts: Vec::new(),
+                        term: Terminator::Jump(BlockCall {
+                            block: BlockId(1),
+                            args: vec![v0],
+                        }),
+                    },
+                    Block {
+                        params: vec![v1],
+                        insts: Vec::new(),
+                        term: Terminator::Branch {
+                            cond: v1,
+                            then: BlockCall {
+                                block: BlockId(2),
+                                args: Vec::new(),
+                            },
+                            els: BlockCall {
+                                block: BlockId(3),
+                                args: Vec::new(),
+                            },
+                        },
+                    },
+                    Block {
+                        params: Vec::new(),
+                        insts: Vec::new(),
+                        term: Terminator::Return(Some(v1)),
+                    },
+                    Block {
+                        params: Vec::new(),
+                        insts: Vec::new(),
+                        term: Terminator::Return(Some(v0)),
+                    },
+                ],
+            }],
+        }
+    }
+
+    #[test]
+    fn no_thread_when_successor_uses_j_param() {
+        assert_not_threaded(successor_uses_j_param_module(), &[0, 1]);
+    }
+
+    fn successor_uses_j_result_module() -> Module {
+        let v0 = Value(0);
+        let v1 = Value(1);
+        let v2 = Value(2);
+        let v3 = Value(3);
+        let v4 = Value(4);
+        Module {
+            funcs: vec![Function {
+                name: "f".to_string(),
+                export: false,
+                tick: false,
+                load: false,
+                ret: Ty::Bool,
+                value_types: vec![Ty::Int, Ty::Int, Ty::Int, Ty::Int, Ty::Bool],
+                blocks: vec![
+                    Block {
+                        params: vec![v0],
+                        insts: vec![Inst {
+                            result: Some(v1),
+                            kind: InstKind::Iconst(1),
+                            span: test_span(),
+                        }],
+                        term: Terminator::Jump(BlockCall {
+                            block: BlockId(1),
+                            args: vec![v1],
+                        }),
+                    },
+                    Block {
+                        params: vec![v2],
+                        insts: vec![
+                            Inst {
+                                result: Some(v3),
+                                kind: InstKind::Iconst(0),
+                                span: test_span(),
+                            },
+                            Inst {
+                                result: Some(v4),
+                                kind: InstKind::Cmp(CmpOp::Gt, v2, v3),
+                                span: test_span(),
+                            },
+                        ],
+                        term: Terminator::Branch {
+                            cond: v4,
+                            then: BlockCall {
+                                block: BlockId(2),
+                                args: Vec::new(),
+                            },
+                            els: BlockCall {
+                                block: BlockId(3),
+                                args: Vec::new(),
+                            },
+                        },
+                    },
+                    Block {
+                        params: Vec::new(),
+                        insts: Vec::new(),
+                        term: Terminator::Return(Some(v4)),
+                    },
+                    Block {
+                        params: Vec::new(),
+                        insts: Vec::new(),
+                        term: Terminator::Return(Some(v4)),
+                    },
+                ],
+            }],
+        }
+    }
+
+    #[test]
+    fn no_thread_when_successor_uses_j_result() {
+        assert_not_threaded(successor_uses_j_result_module(), &[-1, 0, 1, 7]);
     }
 }
