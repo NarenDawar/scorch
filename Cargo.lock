@@ -122,6 +122,13 @@ name = "scorch-mc"
 version = "0.1.0"
 
 [[package]]
+name = "scorch-sema"
+version = "0.1.0"
+dependencies = [
+ "scorch-syntax",
+]
+
+[[package]]
 name = "scorch-syntax"
 version = "0.1.0"
 dependencies = [
