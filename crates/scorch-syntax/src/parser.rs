@@ -8,6 +8,8 @@ use crate::diag::Diagnostic;
 use crate::span::{FileId, Span};
 use crate::token::{Token, TokenKind};
 
+const MAX_NESTING: usize = 256;
+
 pub fn parse_file(
     file: FileId,
     tokens: &[Token],
@@ -15,7 +17,7 @@ pub fn parse_file(
 ) -> Result<File, Vec<Diagnostic>> {
     let mut parser = Parser::new(file, tokens, next_id);
     let mut items = Vec::new();
-    while !parser.at_eof() {
+    while !parser.at_eof() && !parser.aborted {
         let before = parser.pos;
         if let Some(item) = parser.parse_item() {
             items.push(item);
@@ -38,6 +40,8 @@ struct Parser<'a> {
     next_id: &'a mut u32,
     diags: Vec<Diagnostic>,
     parenthesized: HashSet<ExprId>,
+    nesting: usize,
+    aborted: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -49,7 +53,33 @@ impl<'a> Parser<'a> {
             next_id,
             diags: Vec::new(),
             parenthesized: HashSet::new(),
+            nesting: 0,
+            aborted: false,
         }
+    }
+
+    fn enter_nesting(&mut self) -> bool {
+        if self.aborted {
+            return false;
+        }
+        if self.nesting >= MAX_NESTING {
+            let span = self.current_span();
+            self.diags.push(Diagnostic {
+                code: "E0103",
+                message: "nesting too deep".to_string(),
+                primary: span,
+                labels: Vec::new(),
+            });
+            self.aborted = true;
+            self.pos = self.tokens.len();
+            return false;
+        }
+        self.nesting += 1;
+        true
+    }
+
+    fn leave_nesting(&mut self) {
+        self.nesting = self.nesting.saturating_sub(1);
     }
 
     fn kind(&self) -> TokenKind {
@@ -129,6 +159,9 @@ impl<'a> Parser<'a> {
     }
 
     fn error(&mut self, code: &'static str, message: impl Into<String>, primary: Span) {
+        if self.aborted {
+            return;
+        }
         self.diags.push(Diagnostic {
             code,
             message: message.into(),
@@ -292,6 +325,13 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_block(&mut self) -> Block {
+        if !self.enter_nesting() {
+            let span = self.current_span();
+            return Block {
+                stmts: Vec::new(),
+                span,
+            };
+        }
         let lbrace = self.expect(TokenKind::LBrace, "`{`");
         let mut stmts = Vec::new();
         while !self.is(&TokenKind::RBrace) && !self.at_eof() {
@@ -310,6 +350,7 @@ impl<'a> Parser<'a> {
             self.error("E0100", "expected `}`", span);
             span
         };
+        self.leave_nesting();
         Block {
             stmts,
             span: Span {
@@ -578,6 +619,10 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_expr_bp(&mut self, min_bp: u8) -> Expr {
+        if !self.enter_nesting() {
+            let span = self.current_span();
+            return self.mk_expr(ExprKind::Int(0), span);
+        }
         let mut lhs = self.parse_prefix();
         loop {
             let Some((op, lbp, rbp)) = self.binary_op() else {
@@ -605,6 +650,7 @@ impl<'a> Parser<'a> {
             };
             lhs = self.mk_expr(ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)), span);
         }
+        self.leave_nesting();
         lhs
     }
 
@@ -881,6 +927,14 @@ export fn sum_squares(n: int) -> int {
         let diags = parse("fn f() { let x = score(x, \"game\"); }").unwrap_err();
         assert_eq!(diags.len(), 1);
         assert_eq!(diags[0].code, "E0102");
+    }
+
+    #[test]
+    fn nesting_too_deep_is_error() {
+        let nested = format!("fn f() {{ let x = {}1{}; }}", "(".repeat(300), ")".repeat(300));
+        let diags = parse(&nested).unwrap_err();
+        assert_eq!(diags[0].code, "E0103");
+        assert_eq!(diags[0].message, "nesting too deep");
     }
 
     #[test]

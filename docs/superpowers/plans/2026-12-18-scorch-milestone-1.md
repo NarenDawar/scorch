@@ -256,7 +256,7 @@ The runaway test must finish in under a second; the counter checks happen every 
   - `ExprKind::{Int(u64), Bool(bool), Var(Ident), Unary(UnOp, Box<Expr>), Binary(BinOp, Box<Expr>, Box<Expr>), Call(Ident, Vec<Expr>), Score { holder: StrLit, obj: StrLit }, Test(StrLit)}`
   - `UnOp::{Neg, Not}`; `BinOp::{Add, Sub, Mul, Div, Rem, Eq, Ne, Lt, Le, Gt, Ge, And, Or}`
   - `parser::parse_file(file: FileId, tokens: &[Token], next_id: &mut u32) -> Result<File, Vec<Diagnostic>>`. `next_id` is shared across files so `ExprId`s are unique per program.
-- Precedence, low to high: `||`, `&&`, comparisons (non-associative: `a < b < c` is error `E0101`), `+ -`, `* / %`, unary `- !`, call/primary. `min` and `max` parse as ordinary calls (sema resolves them as builtins). `score(...)` and `test(...)` must take string literals (`E0102` otherwise). Attributes are `#[ident]` before `fn`. Recover at `;` and `}` and report multiple errors.
+- Precedence, low to high: `||`, `&&`, comparisons (non-associative: `a < b < c` is error `E0101`), `+ -`, `* / %`, unary `- !`, call/primary. `min` and `max` parse as ordinary calls (sema resolves them as builtins). `score(...)` and `test(...)` must take string literals (`E0102` otherwise). Nesting deeper than 256 levels is error `E0103` (nesting too deep) and stops parsing that file. Attributes are `#[ident]` before `fn`. Recover at `;` and `}` and report multiple errors.
 
 - [ ] **Step 1: Write failing tests** with `insta::assert_debug_snapshot!`: `parses_spec_example` (the whole §6 example from the spec, minus `fib`), `precedence` (`1 + 2 * 3 < 4 && !b || c`), plus assertion tests `chained_comparison_is_error` (E0101), `score_needs_literals` (E0102) and `recovers_multiple_errors` (two broken statements → two diagnostics).
 - [ ] **Step 2: Run `cargo test -p scorch-syntax`.** Expected: FAIL.
@@ -288,7 +288,8 @@ The runaway test must finish in under a second; the counter checks happen every 
   - E0211 recursion: lists the cycle, via SCCs in `callgraph.rs`.
   - E0212 an `export fn` name not matching `[a-z0-9_]+`.
   - E0213 a const initializer that isn't a constant expression (literals, other consts, arithmetic). Consts are evaluated with wrapping arithmetic and the Q1 division semantics.
-  - E0214 a newline in a `run` or `test` string. E0215 an unknown attribute.
+  - E0214 a newline in a `run` or `test` string. E0215 an unknown attribute. E0216 an invalid score holder/objective, or an empty/whitespace-only `test` string.
+  - Duplicate parameter names in one function are E0202 (both spans labelled). An `export fn` name matching `f[0-9]+` is reserved (E0212).
 - Shadowing with `let` is allowed in inner scopes and in the same scope. `for` bounds are `int`; the loop variable is immutable.
 
 - [ ] **Step 1: Write failing tests**, one per error code above. Each asserts the code and the primary span text. Also `resolves_spec_example` (no errors; `sum_squares` has ret `Int`; `LIMIT` → `Const(10)`), `int_min_literal` (`let x = -2147483648;` OK, `let y = 2147483648;` → E0208), `duplicate_across_files` (E0202 with 2 labels in different `FileId`s), and `unreachable_after_return_ok` (statements after `return` give no error).

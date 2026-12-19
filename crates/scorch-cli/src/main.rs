@@ -55,6 +55,22 @@ struct RunArgs {
 }
 
 fn main() -> ExitCode {
+    match std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(run_cli)
+    {
+        Ok(handle) => match handle.join() {
+            Ok(code) => code,
+            Err(_) => ExitCode::from(1),
+        },
+        Err(err) => {
+            eprintln!("failed to spawn worker thread: {err}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_cli() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
         Command::Build(args) => cmd_build(args),
@@ -67,10 +83,9 @@ fn cmd_build(args: BuildArgs) -> ExitCode {
         Ok(()) => {}
         Err(code) => return code,
     }
-    let ns = args
-        .ns
-        .unwrap_or_else(|| default_namespace(&args.src));
-    let (pack, _) = match compile_dir(&args.src, &ns) {
+    let src = fs::canonicalize(&args.src).unwrap_or(args.src);
+    let ns = args.ns.unwrap_or_else(|| default_namespace(&src));
+    let (pack, _) = match compile_dir(&src, &ns) {
         Ok(result) => result,
         Err(diags) => return report_diagnostics(&diags),
     };
@@ -82,10 +97,9 @@ fn cmd_build(args: BuildArgs) -> ExitCode {
 }
 
 fn cmd_run(args: RunArgs) -> ExitCode {
-    let ns = args
-        .ns
-        .unwrap_or_else(|| default_namespace(&args.src));
-    let (pack, _) = match compile_dir(&args.src, &ns) {
+    let src = fs::canonicalize(&args.src).unwrap_or(args.src);
+    let ns = args.ns.unwrap_or_else(|| default_namespace(&src));
+    let (pack, _) = match compile_dir(&src, &ns) {
         Ok(result) => result,
         Err(diags) => return report_diagnostics(&diags),
     };

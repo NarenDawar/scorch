@@ -60,6 +60,15 @@ Milestone 1 (`-O0`): lexer, parser, semantic analysis, SSA IR, naive codegen,
 simulator, end-to-end programs and harness are complete. Optimizations (`-O1`,
 `-O2`) are not yet implemented.
 
+## Known limitations (milestone 1)
+
+- The simulator supports only the `execute` subforms Scorch emits (`if`/`unless
+  score`, `store`, `run`) plus `if <stubbed condition>`, so raw `run` commands
+  using e.g. `execute as/at` cannot be simulated.
+- `for i in a..=2147483647` never terminates.
+- Recursion is rejected (`E0211`).
+- Exported functions take no parameters.
+
 ## Baseline (`-O0`)
 
 `cargo run -p scorch-cli -- run examples/sum_squares main` executes **156**

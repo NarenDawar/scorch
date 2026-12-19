@@ -401,12 +401,13 @@ impl<'a> Builder<'a> {
                 self.jump(self.current, header);
                 self.current = header;
                 let condition = self.lower_value(cond);
+                let cond_block = self.current;
                 let body_block = self.new_block();
                 let exit = self.new_block();
-                let to_body = self.edge(header, body_block, &[]);
-                let to_exit = self.edge(header, exit, &[]);
+                let to_body = self.edge(cond_block, body_block, &[]);
+                let to_exit = self.edge(cond_block, exit, &[]);
                 self.emit_term(
-                    header,
+                    cond_block,
                     PendingTerm::Branch {
                         cond: condition,
                         then: to_body,
@@ -958,6 +959,32 @@ fn countdown(n: int) -> int {
 }
 "#;
         insta::assert_snapshot!(print_named(src, "countdown"));
+    }
+
+    #[test]
+    fn while_compound_conditions() {
+        let src = r#"
+fn both(limit: int, ok: bool) -> int {
+    var total = 0;
+    var i = 0;
+    while i < limit && ok {
+        total += i;
+        i += 1;
+    }
+    return total;
+}
+fn either(a: bool, b: bool) -> int {
+    var n = 0;
+    while a || b {
+        n += 1;
+        break;
+    }
+    return n;
+}
+"#;
+        let module = build_src(src);
+        assert!(module.funcs.iter().any(|f| f.name == "both"));
+        assert!(module.funcs.iter().any(|f| f.name == "either"));
     }
 
     #[test]
