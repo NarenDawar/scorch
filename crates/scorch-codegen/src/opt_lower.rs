@@ -578,4 +578,110 @@ export fn f() {
         assert_eq!(cost_of_line(""), 0);
         assert_eq!(cost_of_line("  "), 0);
     }
+
+    fn is_command_line(line: &str) -> bool {
+        let trimmed = line.trim();
+        !trimmed.is_empty() && !trimmed.starts_with('#')
+    }
+
+    #[test]
+    fn if_converted_small_then() {
+        let (out, _) = lower(
+            r##"
+export fn f() {
+    var e = score("#e", "o");
+    var r = score("#r", "o");
+    let b = score("#b", "o");
+    let m = score("#m", "o");
+    while e > 0 {
+        if e % 2 == 1 {
+            r = r * b % m;
+        }
+        e = e - 1;
+    }
+}
+"##,
+        );
+        let lines = lines_of(&out);
+        let exec_lines: Vec<&&String> = lines
+            .iter()
+            .filter(|l| {
+                l.starts_with("execute if score ")
+                    && l.contains(" run scoreboard players operation ")
+            })
+            .collect();
+        assert_eq!(exec_lines.len(), 2, "{out:?}");
+        let then_cmds: Vec<&str> = exec_lines
+            .iter()
+            .map(|l| l.split_once(" run ").expect("run").1)
+            .collect();
+        assert!(
+            !out.values().any(|file_lines| {
+                let cmds: Vec<&str> = file_lines
+                    .iter()
+                    .map(|l| l.trim())
+                    .filter(|l| is_command_line(l))
+                    .collect();
+                cmds == then_cmds
+            }),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn no_if_conversion_when_cond_clobbered() {
+        let (out, _) = lower(
+            r##"
+export fn f() {
+    var e = score("#e", "o");
+    var r = score("#r", "o");
+    let b = score("#b", "o");
+    let m = score("#m", "o");
+    while e > 0 {
+        if r > 0 {
+            r = r * b % m;
+        }
+        e = e - 1;
+    }
+}
+"##,
+        );
+        let lines = lines_of(&out);
+        let wrapped = lines
+            .iter()
+            .filter(|l| {
+                l.starts_with("execute if score ")
+                    && l.contains(" run scoreboard players operation ")
+            })
+            .count();
+        assert_eq!(wrapped, 0, "{out:?}");
+        assert!(
+            lines.iter().any(|l| l.contains("run return run function")),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn no_if_conversion_for_raw() {
+        let (out, _) = lower(
+            r##"
+export fn f() {
+    let x = score("#x", "o");
+    if x > 0 {
+        run "say hi";
+    }
+    score("#y", "o") = x;
+}
+"##,
+        );
+        let lines = lines_of(&out);
+        assert!(
+            lines.iter().any(|l| l.contains("run return run function")),
+            "{out:?}"
+        );
+        assert!(
+            !lines.iter().any(|l| l.contains("run say hi")),
+            "{out:?}"
+        );
+    }
 }

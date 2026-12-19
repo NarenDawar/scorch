@@ -137,6 +137,18 @@ For each reachable block, incoming edges are counted per `BlockCall` slot.
   `execute <cond> run return run function <then>`. The else-side copies are
   emitted directly in the current block, followed by the inline block's lines
   or `function <block_fn>` for a function.
+- If-conversion: a `Branch` whose then block `T` is distinct from its else
+  block `E`, has exactly one incoming edge, carries no copies on either edge
+  (after dropping `d == s` pairs), has 1 or 2 selected commands and terminates
+  in a no-copy `Jump` to `E` is converted instead of emitting the branch.
+  `T`'s commands must not start with `execute`, `function`, or `return`, must
+  not contain ` run `, and must not write a score that `<cond>` reads. A
+  command `scoreboard players <set|add|remove|operation|reset> H O …` writes
+  `(H, O)`, `<cond>` reads the `(H, O)` pairs of its `score H O` parts, and any
+  command not starting with `scoreboard players` counts as writing everything.
+  The converted branch emits `execute <cond> run <cmd>` for each command of `T`
+  in order, emits no file for `T`, and continues with `E` as if `P` jumped to
+  it (so `E` is inline when its incoming edges were exactly `P→E` and `T→E`).
 - Entry-parameter copies and source-line comments are emitted as before.
 
 ### Peephole
@@ -147,13 +159,23 @@ line. Protected files are exported entries (`<ns>:<name>`), the entry block of
 every `#[load]`/`#[tick]` function, and `<ns>:__/load`.
 
 1. Drop self-copies: `scoreboard players operation X O = X O`.
-2. Tail paste: if a file's last command is `function X`, `X` is a different file
-   in the map, and `X` has at most 3 commands, replace that line with all of
-   `X`'s lines.
-3. Forwarding: if a line is `function X`, `run function X`, or
+2. Commutative swap: the four consecutive lines
+   `scoreboard players operation X O <op> Y O`,
+   `scoreboard players operation T O = X O`,
+   `scoreboard players operation X O = Y O`,
+   `scoreboard players operation Y O = T O`, with `<op>` one of `+=`, `*=`,
+   `<`, `>` and `T` matching `$f<digits>.t<digits>`, become
+   `scoreboard players operation T O = X O`,
+   `scoreboard players operation X O = Y O`, and
+   `scoreboard players operation Y O <op> T O`.
+3. Tail paste: if a file's last command is `function X`, `X` is a different file
+   in the map, and `X` has at most 6 commands, replace that line with all of
+   `X`'s lines. A target with more than 3 commands that lies in a call cycle is
+   not pasted, so loop headers stay functions.
+4. Forwarding: if a line is `function X`, `run function X`, or
    `run return run function X`, and `X`'s only command is `function Y`, replace
    `X` by `Y` in that line.
-4. Delete every unprotected file that no other file references through a
+5. Delete every unprotected file that no other file references through a
    `function <name>` token.
-5. Collapse each run of consecutive `#` comment lines into the last line of the
+6. Collapse each run of consecutive `#` comment lines into the last line of the
    run and drop comment lines after the last command of a file.
