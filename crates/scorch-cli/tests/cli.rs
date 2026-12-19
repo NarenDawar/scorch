@@ -314,6 +314,45 @@ fn bad_opt_level_exits_2() {
 }
 
 #[test]
+fn bench_all_outputs_match() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("bench");
+    let rows = scorch_cli::bench::run_bench(&dir).expect("benchmarks pass");
+    assert_eq!(rows.len(), 7, "expected 7 benchmarks");
+    for row in &rows {
+        assert!(
+            row.o2 < row.o0,
+            "{}: O2 commands {} not less than O0 commands {}",
+            row.name,
+            row.o2,
+            row.o0
+        );
+    }
+    println!("name | ref | O0 | O2 | O2/ref | ref files/lines | O2 files/lines");
+    for row in &rows {
+        let ratio = if row.ref_cmds == 0 {
+            "inf".to_string()
+        } else {
+            format!("{:.2}", row.o2 as f64 / row.ref_cmds as f64)
+        };
+        println!(
+            "{} | {} | {} | {} | {} | {}/{} | {}/{}",
+            row.name,
+            row.ref_cmds,
+            row.o0,
+            row.o2,
+            ratio,
+            row.ref_files,
+            row.ref_lines,
+            row.o2_files,
+            row.o2_lines
+        );
+    }
+}
+
+#[test]
 fn explain_shows_passes() {
     let tmp = tempfile::tempdir().unwrap();
     let src = tmp.path().join("src");

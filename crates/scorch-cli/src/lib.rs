@@ -12,6 +12,7 @@ use scorch_syntax::span::{SourceMap, Span};
 
 pub use scorch_opt::OptLevel;
 
+pub mod bench;
 pub mod explain;
 
 pub fn compile_dir(
