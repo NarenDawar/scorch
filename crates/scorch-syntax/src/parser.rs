@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use crate::ast::{
     BinOp, Block, ConstDecl, Expr, ExprId, ExprKind, File, FnDecl, Ident, Item, Place, Stmt,
     StrLit, TypeName, UnOp,
@@ -35,6 +37,7 @@ struct Parser<'a> {
     pos: usize,
     next_id: &'a mut u32,
     diags: Vec<Diagnostic>,
+    parenthesized: HashSet<ExprId>,
 }
 
 impl<'a> Parser<'a> {
@@ -45,6 +48,7 @@ impl<'a> Parser<'a> {
             pos: 0,
             next_id,
             diags: Vec::new(),
+            parenthesized: HashSet::new(),
         }
     }
 
@@ -320,7 +324,7 @@ impl<'a> Parser<'a> {
         let kind = self.kind();
         if let TokenKind::Ident(name) = &kind
             && name == "run"
-            && !matches!(self.peek_kind_at(1), TokenKind::LParen)
+            && matches!(self.peek_kind_at(1), TokenKind::Str(_))
         {
             let kw = self.advance();
             let lit = self.parse_string_literal("run requires a string literal");
@@ -584,6 +588,7 @@ impl<'a> Parser<'a> {
             }
             let op_tok = self.advance();
             if is_comparison(op)
+                && !self.parenthesized.contains(&lhs.id)
                 && matches!(lhs.kind, ExprKind::Binary(prev, _, _) if is_comparison(prev))
             {
                 self.failure_span(
@@ -676,6 +681,7 @@ impl<'a> Parser<'a> {
                 let lparen = self.advance();
                 let mut inner = self.parse_expr();
                 let rparen = self.expect(TokenKind::RParen, "`)`");
+                self.parenthesized.insert(inner.id);
                 inner.span = Span {
                     file: self.file,
                     start: lparen.span.start,
@@ -696,13 +702,20 @@ impl<'a> Parser<'a> {
         let mut args = Vec::new();
         if !self.is(&TokenKind::RParen) {
             loop {
+                if self.is(&TokenKind::Semi) || self.is(&TokenKind::RBrace) || self.at_eof() {
+                    break;
+                }
                 let before = self.pos;
                 let arg = self.parse_expr();
                 args.push(arg);
                 if self.eat(TokenKind::Comma).is_some() {
                     continue;
                 }
-                if self.pos == before {
+                if self.pos == before
+                    && !self.is(&TokenKind::Semi)
+                    && !self.is(&TokenKind::RBrace)
+                    && !self.at_eof()
+                {
                     self.advance();
                 }
                 break;
@@ -874,5 +887,47 @@ export fn sum_squares(n: int) -> int {
     fn recovers_multiple_errors() {
         let diags = parse("fn f() {\n    let a = ;\n    let b = ;\n}\n").unwrap_err();
         assert_eq!(diags.len(), 2);
+    }
+
+    #[test]
+    fn run_is_contextual() {
+        let file = parse(r#"fn f() { var run = 0; run = 1; run += 1; run "say hi"; }"#)
+            .expect("contextual run parses");
+        let Item::Fn(f) = &file.items[0] else {
+            panic!("expected fn item");
+        };
+        assert!(matches!(f.body.stmts.last(), Some(Stmt::Run { .. })));
+    }
+
+    #[test]
+    fn parenthesized_comparisons_ok() {
+        parse("fn f() { let x = (a < b) == (c < d); }").expect("parenthesized comparisons parse");
+        let diags = parse("fn f() { let x = a < b == c; }").unwrap_err();
+        assert_eq!(diags.len(), 1);
+        assert_eq!(diags[0].code, "E0101");
+    }
+
+    #[test]
+    fn call_recovery_keeps_braces() {
+        let tokens = lex(FileId(0), "fn f() { g(}\nfn h() {}").expect("lexes");
+        let mut next = 0;
+        let mut parser = Parser::new(FileId(0), &tokens, &mut next);
+        let mut items = Vec::new();
+        while !parser.at_eof() {
+            let before = parser.pos;
+            if let Some(item) = parser.parse_item() {
+                items.push(item);
+            }
+            if parser.pos == before {
+                parser.advance();
+            }
+        }
+        assert!(!parser.diags.is_empty());
+        assert!(
+            items
+                .iter()
+                .any(|item| matches!(item, Item::Fn(f) if f.name.name == "h")),
+            "expected fn item `h`, got {items:?}"
+        );
     }
 }
