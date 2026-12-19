@@ -1,0 +1,23 @@
+---
+source: crates/scorch-codegen/src/lower.rs
+assertion_line: 397
+expression: render(&out)
+---
+d:__/f0/b0
+  scoreboard players operation $f0.v0 __d = $f0.p0 __d
+  # main.sco:3
+  scoreboard players set $f0.v1 __d 1
+  scoreboard players operation $f0.v2 __d = $f0.v0 __d
+  scoreboard players operation $f0.v2 __d += $f0.v1 __d
+  # main.sco:4
+  scoreboard players set $f0.v3 __d 2
+  scoreboard players operation $f0.v4 __d = $f0.v2 __d
+  scoreboard players operation $f0.v4 __d *= $f0.v3 __d
+  scoreboard players set $f0.v5 __d 3
+  scoreboard players operation $f0.v6 __d = $f0.v4 __d
+  scoreboard players operation $f0.v6 __d -= $f0.v5 __d
+  # main.sco:5
+  scoreboard players set $f0.v7 __d 1
+  scoreboard players operation $f0.v8 __d = $f0.v6 __d
+  scoreboard players operation $f0.v8 __d += $f0.v7 __d
+  scoreboard players operation $f0.ret __d = $f0.v8 __d
