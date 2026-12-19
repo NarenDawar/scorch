@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use scorch_cli::compile_dir;
+use scorch_cli::{OptLevel, compile_dir};
 use scorch_mc::server::McServer;
 use scorch_mc::tools_dir;
 use scorch_sim::machine::Machine;
@@ -17,7 +17,7 @@ fn workspace_root() -> PathBuf {
 }
 
 fn pack_for(src: &Path, ns: &str) -> (PathBuf, tempfile::TempDir) {
-    let (pack, _) = compile_dir(src, ns).expect("compile");
+    let (pack, _) = compile_dir(src, ns, OptLevel::O0).expect("compile");
     let tmp = tempfile::tempdir().unwrap();
     let pack_dir = tmp.path().join("pack");
     pack.write_to(&pack_dir).expect("write pack");

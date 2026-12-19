@@ -9,7 +9,11 @@ use crate::{
 
 const MAX_ROUNDS: usize = 8;
 
-pub(crate) fn run(m: &mut Module, level: OptLevel) {
+pub(crate) fn run(
+    m: &mut Module,
+    level: OptLevel,
+    on_change: &mut dyn FnMut(&str, &Module),
+) {
     let mut passes: Vec<Box<dyn Pass>> = match level {
         OptLevel::O0 => Vec::new(),
         OptLevel::O1 => vec![
@@ -31,7 +35,9 @@ pub(crate) fn run(m: &mut Module, level: OptLevel) {
     for _ in 0..MAX_ROUNDS {
         let mut changed = false;
         for pass in passes.iter_mut() {
-            if pass.run(m) {
+            let name = pass.name();
+            let ran_changed = pass.run(m);
+            if ran_changed {
                 changed = true;
             }
             if verify(m).is_err() {
@@ -41,7 +47,10 @@ pub(crate) fn run(m: &mut Module, level: OptLevel) {
                     .map(print_function)
                     .collect::<Vec<_>>()
                     .join("\n");
-                panic!("pass {} broke the IR:\n{}", pass.name(), printed);
+                panic!("pass {name} broke the IR:\n{printed}");
+            }
+            if ran_changed {
+                on_change(name, m);
             }
         }
         if !changed {

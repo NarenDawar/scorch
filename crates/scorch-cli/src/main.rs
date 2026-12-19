@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Parser, Subcommand};
-use scorch_cli::compile_dir;
+use scorch_cli::{OptLevel, compile_dir};
 use scorch_sim::SimError;
 use scorch_sim::machine::Machine;
 use scorch_sim::pack::load_pack;
@@ -23,6 +23,8 @@ enum Command {
     Build(BuildArgs),
     /// Compile and simulate one function
     Run(RunArgs),
+    /// Show source, IR passes, and emitted files for one function
+    Explain(ExplainArgs),
 }
 
 #[derive(Args)]
@@ -35,8 +37,8 @@ struct BuildArgs {
     /// Datapack namespace
     #[arg(long, value_name = "NS")]
     ns: Option<String>,
-    /// Optimization level
-    #[arg(short = 'O', default_value = "0", value_name = "LEVEL")]
+    /// Optimization level (0, 1, or 2)
+    #[arg(short = 'O', default_value = "2", value_name = "LEVEL")]
     opt_level: String,
 }
 
@@ -49,9 +51,29 @@ struct RunArgs {
     /// Datapack namespace
     #[arg(long, value_name = "NS")]
     ns: Option<String>,
+    /// Optimization level (0, 1, or 2)
+    #[arg(short = 'O', default_value = "2", value_name = "LEVEL")]
+    opt_level: String,
     /// Stub a raw condition: "<cond>=true|false"
     #[arg(long = "stub", value_name = "COND=BOOL")]
     stubs: Vec<String>,
+    /// Preset a score: "<holder> <obj>=<n>"
+    #[arg(long = "set", value_name = "SCORE")]
+    sets: Vec<String>,
+}
+
+#[derive(Args)]
+struct ExplainArgs {
+    /// Source directory
+    src: PathBuf,
+    /// Function to explain
+    func: String,
+    /// Datapack namespace
+    #[arg(long, value_name = "NS")]
+    ns: Option<String>,
+    /// Optimization level (0, 1, or 2)
+    #[arg(short = 'O', default_value = "2", value_name = "LEVEL")]
+    opt_level: String,
 }
 
 fn main() -> ExitCode {
@@ -75,17 +97,18 @@ fn run_cli() -> ExitCode {
     match cli.command {
         Command::Build(args) => cmd_build(args),
         Command::Run(args) => cmd_run(args),
+        Command::Explain(args) => cmd_explain(args),
     }
 }
 
 fn cmd_build(args: BuildArgs) -> ExitCode {
-    match check_opt_level(&args.opt_level) {
-        Ok(()) => {}
+    let level = match check_opt_level(&args.opt_level) {
+        Ok(level) => level,
         Err(code) => return code,
-    }
+    };
     let src = fs::canonicalize(&args.src).unwrap_or(args.src);
     let ns = args.ns.unwrap_or_else(|| default_namespace(&src));
-    let (pack, _) = match compile_dir(&src, &ns) {
+    let (pack, _) = match compile_dir(&src, &ns, level) {
         Ok(result) => result,
         Err(diags) => return report_diagnostics(&diags),
     };
@@ -97,9 +120,13 @@ fn cmd_build(args: BuildArgs) -> ExitCode {
 }
 
 fn cmd_run(args: RunArgs) -> ExitCode {
+    let level = match check_opt_level(&args.opt_level) {
+        Ok(level) => level,
+        Err(code) => return code,
+    };
     let src = fs::canonicalize(&args.src).unwrap_or(args.src);
     let ns = args.ns.unwrap_or_else(|| default_namespace(&src));
-    let (pack, _) = match compile_dir(&src, &ns) {
+    let (pack, _) = match compile_dir(&src, &ns, level) {
         Ok(result) => result,
         Err(diags) => return report_diagnostics(&diags),
     };
@@ -108,6 +135,16 @@ fn cmd_run(args: RunArgs) -> ExitCode {
     for spec in &args.stubs {
         match parse_stub(spec) {
             Ok(pair) => stubs.push(pair),
+            Err(msg) => {
+                eprintln!("{msg}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+    let mut sets = Vec::new();
+    for spec in &args.sets {
+        match parse_set(spec) {
+            Ok(triple) => sets.push(triple),
             Err(msg) => {
                 eprintln!("{msg}");
                 return ExitCode::from(1);
@@ -138,6 +175,9 @@ fn cmd_run(args: RunArgs) -> ExitCode {
     if let Err(err) = machine.run_tag("minecraft:load") {
         return report_sim_error(&err);
     }
+    for (holder, obj, value) in sets {
+        machine.set_score(&holder, &obj, value);
+    }
     let stats = match machine.call(&format!("{ns}:{}", args.func)) {
         Ok(stats) => stats,
         Err(err) => return report_sim_error(&err),
@@ -155,13 +195,33 @@ fn cmd_run(args: RunArgs) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn check_opt_level(level: &str) -> Result<(), ExitCode> {
-    match level {
-        "0" => Ok(()),
-        "1" | "2" => {
-            eprintln!("not yet implemented");
-            Err(ExitCode::from(2))
+fn cmd_explain(args: ExplainArgs) -> ExitCode {
+    let level = match check_opt_level(&args.opt_level) {
+        Ok(level) => level,
+        Err(code) => return code,
+    };
+    let src = fs::canonicalize(&args.src).unwrap_or(args.src);
+    let ns = args.ns.unwrap_or_else(|| default_namespace(&src));
+    match scorch_cli::explain::explain(&src, &args.func, &ns, level) {
+        Ok(text) => {
+            print!("{text}");
+            ExitCode::SUCCESS
         }
+        Err(msg) => {
+            eprint!("{msg}");
+            if !msg.ends_with('\n') {
+                eprintln!();
+            }
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn check_opt_level(level: &str) -> Result<OptLevel, ExitCode> {
+    match level {
+        "0" => Ok(OptLevel::O0),
+        "1" => Ok(OptLevel::O1),
+        "2" => Ok(OptLevel::O2),
         other => {
             eprintln!("unknown optimization level -O{other}");
             Err(ExitCode::from(2))
@@ -184,6 +244,24 @@ fn default_namespace(src: &Path) -> String {
             }
         })
         .collect()
+}
+
+fn parse_set(spec: &str) -> Result<(String, String, i32), String> {
+    let Some((left, value)) = spec.rsplit_once('=') else {
+        return Err(format!(
+            "invalid set `{spec}`: expected <holder> <obj>=<n>"
+        ));
+    };
+    let value: i32 = value
+        .parse()
+        .map_err(|_| format!("invalid set `{spec}`: invalid integer `{value}`"))?;
+    let parts: Vec<&str> = left.split_whitespace().collect();
+    let [holder, obj] = parts.as_slice() else {
+        return Err(format!(
+            "invalid set `{spec}`: expected <holder> <obj>=<n>"
+        ));
+    };
+    Ok((holder.to_string(), obj.to_string(), value))
 }
 
 fn parse_stub(spec: &str) -> Result<(String, bool), String> {

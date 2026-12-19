@@ -33,7 +33,15 @@ pub trait Pass {
 }
 
 pub fn optimize(m: &mut Module, level: OptLevel) {
-    manager::run(m, level);
+    optimize_traced(m, level, &mut |_, _| {});
+}
+
+pub fn optimize_traced(
+    m: &mut Module,
+    level: OptLevel,
+    on_change: &mut dyn FnMut(&str, &Module),
+) {
+    manager::run(m, level, on_change);
 }
 
 fn sub(v: &mut Value, old: Value, new: Value) {

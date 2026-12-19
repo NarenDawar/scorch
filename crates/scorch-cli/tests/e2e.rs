@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use scorch_cli::{OptLevel, compile_dir_at};
+use scorch_cli::{OptLevel, compile_dir};
 use scorch_sim::SimError;
 use scorch_sim::machine::Machine;
 use scorch_sim::pack::load_pack;
@@ -67,7 +67,7 @@ fn setup_pack(program: &Path, tmp: &Path, level: OptLevel) -> Result<PathBuf, St
         .file_name()
         .ok_or_else(|| format!("program has no file name: {}", program.display()))?;
     fs::copy(program, src.join(name)).map_err(|err| err.to_string())?;
-    let (pack, _) = compile_dir_at(&src, "t", level)?;
+    let (pack, _) = compile_dir(&src, "t", level)?;
     let pack_dir = tmp.join("pack");
     pack.write_to(&pack_dir).map_err(|err| err.to_string())?;
     Ok(pack_dir)
@@ -188,7 +188,7 @@ fn example_sum_squares() {
         .join("sum_squares");
     let mut counts = Vec::new();
     for level in LEVELS {
-        let (pack, _) = compile_dir_at(&src, "t", level).expect("sum_squares compiles");
+        let (pack, _) = compile_dir(&src, "t", level).expect("sum_squares compiles");
         let tmp = tempfile::tempdir().unwrap();
         let pack_dir = tmp.path().join("pack");
         pack.write_to(&pack_dir).unwrap();
