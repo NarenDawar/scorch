@@ -71,7 +71,7 @@ simulator, end-to-end programs and harness are complete. Optimizations (`-O1`,
 
 ## Baseline (`-O0`)
 
-`cargo run -p scorch-cli -- run examples/sum_squares main` executes **156**
+`cargo run -p scorch-cli -- run examples/sum_squares main` executes **167**
 commands. That is the `-O0` baseline milestone 2 must beat (the hand-written
 minimum for `sum_squares(10)` in the simulator's `loop_sums_squares` test is
 **64** commands).

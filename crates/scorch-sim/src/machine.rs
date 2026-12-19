@@ -247,9 +247,19 @@ impl Machine {
         let cost = cost_of(&cmd);
         match cmd {
             Cmd::Execute(parts, run) => {
-                // Q7: the execute line counts 1; if it runs, the nested
-                // command counts on its own.
-                self.charge(st, 1)?;
+                // Q13/Q15/Q16: each `if`/`unless` part counts toward the line.
+                // `execute ... run C` counts 1 + max(k-1, 0) and charges C on
+                // its own only when every condition passes; `execute` with no
+                // `run` counts 1 + k whether the condition passes or fails.
+                let k = parts
+                    .iter()
+                    .filter(|p| matches!(p, ExecPart::If(_) | ExecPart::Unless(_)))
+                    .count() as u64;
+                let line_cost = match run {
+                    Some(_) => 1 + k.saturating_sub(1),
+                    None => 1 + k,
+                };
+                self.charge(st, line_cost)?;
                 let mut all_ok = true;
                 let mut stores = Vec::new();
                 for part in parts {
@@ -565,6 +575,73 @@ mod tests {
         // (4 ops + execute 1 + nested `function` line 1) + final iteration of 5
         // (4 ops + a failing execute).
         assert_eq!(s.commands, 64);
+    }
+
+    fn exec_cost(body: &str, a: i32, b: i32) -> u64 {
+        let mut m = machine(&[("d:main", body)]);
+        m.set_score("$a", "o", a);
+        m.set_score("$b", "o", b);
+        m.set_score("$x", "o", 0);
+        m.set_score("$r", "o", 0);
+        // Subtract the top-level invocation (Q7: counts 1).
+        m.call("d:main").unwrap().commands - 1
+    }
+
+    #[test]
+    fn cost_chain_two_true() {
+        let cost = exec_cost(
+            "execute if score $a o matches 1 if score $b o matches 1 run scoreboard players add $x o 1",
+            1,
+            1,
+        );
+        assert_eq!(cost, 3);
+    }
+
+    #[test]
+    fn cost_chain_fail_first() {
+        let cost = exec_cost(
+            "execute if score $a o matches 1 if score $b o matches 1 run scoreboard players add $x o 1",
+            0,
+            1,
+        );
+        assert_eq!(cost, 2);
+    }
+
+    #[test]
+    fn cost_chain_fail_second() {
+        let cost = exec_cost(
+            "execute if score $a o matches 1 if score $b o matches 1 run scoreboard players add $x o 1",
+            1,
+            0,
+        );
+        assert_eq!(cost, 2);
+    }
+
+    #[test]
+    fn cost_store_success_no_run() {
+        let body = "execute store success score $r o if score $a o matches 1";
+        assert_eq!(exec_cost(body, 1, 1), 2);
+        assert_eq!(exec_cost(body, 0, 1), 2);
+    }
+
+    #[test]
+    fn cost_store_result_run() {
+        let cost = exec_cost(
+            "execute store result score $r o run scoreboard players add $x o 1",
+            1,
+            1,
+        );
+        assert_eq!(cost, 2);
+    }
+
+    #[test]
+    fn cost_single_if_fail() {
+        let cost = exec_cost(
+            "execute if score $a o matches 1 run scoreboard players add $x o 1",
+            0,
+            1,
+        );
+        assert_eq!(cost, 1);
     }
 
     #[test]
