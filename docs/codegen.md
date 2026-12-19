@@ -116,3 +116,44 @@ register allocation and instruction selection.
 - Fused `RawTest(s)`: `if s`.
 - Any other branch value: `if score r(v) O matches 1`.
 - Constant holders used by selection are added to `__/load` in ascending order.
+
+## Layout and peephole
+
+At `-O1`/`-O2` the optimizing back end replaces the naive one-function-per-block
+layout with block layout and a peephole pass over the emitted files.
+
+### Block layout
+
+For each reachable block, incoming edges are counted per `BlockCall` slot.
+
+- A block is **inline** when it is not the entry block, has exactly one incoming
+  edge, and that edge is a `Jump` or the else side of a `Branch`. All other
+  reachable blocks are **functions** named by `Names::block_fn`, each in its own
+  file.
+- A `Jump` to an inline block appends that block's emitted lines; a `Jump` to a
+  function emits `function <block_fn>`. Copies for the jump are emitted first.
+- A `Branch` keeps its then side as a function (or an edge function holding the
+  copies followed by `function <block_fn>`), and emits
+  `execute <cond> run return run function <then>`. The else-side copies are
+  emitted directly in the current block, followed by the inline block's lines
+  or `function <block_fn>` for a function.
+- Entry-parameter copies and source-line comments are emitted as before.
+
+### Peephole
+
+The peephole runs on the whole file map after layout and repeats until the map
+stops changing, for at most 32 rounds. A "command" is a non-comment, non-blank
+line. Protected files are exported entries (`<ns>:<name>`), the entry block of
+every `#[load]`/`#[tick]` function, and `<ns>:__/load`.
+
+1. Drop self-copies: `scoreboard players operation X O = X O`.
+2. Tail paste: if a file's last command is `function X`, `X` is a different file
+   in the map, and `X` has at most 3 commands, replace that line with all of
+   `X`'s lines.
+3. Forwarding: if a line is `function X`, `run function X`, or
+   `run return run function X`, and `X`'s only command is `function Y`, replace
+   `X` by `Y` in that line.
+4. Delete every unprotected file that no other file references through a
+   `function <name>` token.
+5. Collapse each run of consecutive `#` comment lines into the last line of the
+   run and drop comment lines after the last command of a file.
