@@ -1,0 +1,71 @@
+---
+source: crates/scorch-opt/src/inline.rs
+assertion_line: 300
+expression: "before_after(&before, &after)"
+---
+=== before ===
+fn wide(v0: int) -> int
+b0(v0: int):
+  v1 = iconst 1
+  v2 = add v0, v1
+  v3 = iconst 2
+  v4 = add v2, v3
+  v5 = iconst 3
+  v6 = add v4, v5
+  v7 = iconst 4
+  v8 = add v6, v7
+  v9 = iconst 5
+  v10 = add v8, v9
+  v11 = iconst 6
+  v12 = add v10, v11
+  v13 = iconst 7
+  v14 = add v12, v13
+  v15 = iconst 8
+  v16 = add v14, v15
+  v17 = iconst 9
+  v18 = add v16, v17
+  v19 = iconst 10
+  v20 = add v18, v19
+  ret v20
+
+fn main() -> int
+b0():
+  v0 = iconst 1
+  v1 = call f0(v0)
+  v2 = iconst 2
+  v3 = call f0(v2)
+  v4 = add v1, v3
+  ret v4
+=== after ===
+fn wide(v0: int) -> int
+b0(v0: int):
+  v1 = iconst 1
+  v2 = add v0, v1
+  v3 = iconst 2
+  v4 = add v2, v3
+  v5 = iconst 3
+  v6 = add v4, v5
+  v7 = iconst 4
+  v8 = add v6, v7
+  v9 = iconst 5
+  v10 = add v8, v9
+  v11 = iconst 6
+  v12 = add v10, v11
+  v13 = iconst 7
+  v14 = add v12, v13
+  v15 = iconst 8
+  v16 = add v14, v15
+  v17 = iconst 9
+  v18 = add v16, v17
+  v19 = iconst 10
+  v20 = add v18, v19
+  ret v20
+
+fn main() -> int
+b0():
+  v0 = iconst 1
+  v1 = call f0(v0)
+  v2 = iconst 2
+  v3 = call f0(v2)
+  v4 = add v1, v3
+  ret v4
