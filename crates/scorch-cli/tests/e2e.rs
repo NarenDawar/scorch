@@ -1,0 +1,175 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use scorch_cli::compile_dir;
+use scorch_sim::SimError;
+use scorch_sim::machine::Machine;
+use scorch_sim::pack::load_pack;
+
+const CHAIN_LIMIT: u64 = 1_000;
+
+#[derive(Default)]
+struct Spec {
+    calls: Vec<String>,
+    expects: Vec<(String, String, i32)>,
+    stubs: Vec<(String, bool)>,
+    error: Option<String>,
+    sim_error: Option<String>,
+}
+
+fn parse_spec(text: &str) -> Spec {
+    let mut spec = Spec::default();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let rest = if let Some(rest) = trimmed.strip_prefix("// ") {
+            rest
+        } else {
+            continue;
+        };
+        if let Some(value) = rest.strip_prefix("call:") {
+            spec.calls.push(value.trim().to_string());
+        } else if let Some(value) = rest.strip_prefix("expect:") {
+            let parts: Vec<&str> = value.split_whitespace().collect();
+            assert_eq!(parts.len(), 4, "bad expect header: {trimmed}");
+            assert_eq!(parts[2], "=", "bad expect header: {trimmed}");
+            let n: i32 = parts[3].parse().expect("expect value");
+            spec.expects
+                .push((parts[0].to_string(), parts[1].to_string(), n));
+        } else if let Some(value) = rest.strip_prefix("stub:") {
+            let (cond, flag) = value
+                .rsplit_once('=')
+                .unwrap_or_else(|| panic!("bad stub header: {trimmed}"));
+            let flag = match flag.trim() {
+                "true" => true,
+                "false" => false,
+                other => panic!("bad stub value `{other}`: {trimmed}"),
+            };
+            spec.stubs.push((cond.trim().to_string(), flag));
+        } else if let Some(code) = rest.strip_prefix("error:") {
+            assert!(spec.error.is_none(), "duplicate error header: {trimmed}");
+            spec.error = Some(code.trim().to_string());
+        } else if let Some(kind) = rest.strip_prefix("sim-error:") {
+            assert!(
+                spec.sim_error.is_none(),
+                "duplicate sim-error header: {trimmed}"
+            );
+            spec.sim_error = Some(kind.trim().to_string());
+        }
+    }
+    spec
+}
+
+fn setup_pack(program: &Path, tmp: &Path) -> Result<PathBuf, String> {
+    let src = tmp.join("src");
+    fs::create_dir_all(&src).map_err(|err| err.to_string())?;
+    let name = program
+        .file_name()
+        .ok_or_else(|| format!("program has no file name: {}", program.display()))?;
+    fs::copy(program, src.join(name)).map_err(|err| err.to_string())?;
+    let (pack, _) = compile_dir(&src, "t")?;
+    let pack_dir = tmp.join("pack");
+    pack.write_to(&pack_dir).map_err(|err| err.to_string())?;
+    Ok(pack_dir)
+}
+
+fn run_program(path: &Path) {
+    let text = fs::read_to_string(path).expect("read program");
+    let spec = parse_spec(&text);
+    let tmp = tempfile::tempdir().unwrap();
+    let compiled = setup_pack(path, tmp.path());
+
+    if let Some(code) = &spec.error {
+        let err = match compiled {
+            Ok(_) => panic!("{}: expected compile error {code}, but compiled", path.display()),
+            Err(err) => err,
+        };
+        assert!(
+            err.contains(code),
+            "{}: expected diagnostic `{code}`, got:\n{err}",
+            path.display()
+        );
+        return;
+    }
+
+    let pack_dir = match compiled {
+        Ok(pack_dir) => pack_dir,
+        Err(err) => panic!("{}: compile failed:\n{err}", path.display()),
+    };
+    let pack = match load_pack(&pack_dir) {
+        Ok(pack) => pack,
+        Err(err) => panic!("{}: load_pack failed: {err:?}", path.display()),
+    };
+    let mut machine = Machine::new(pack);
+    machine.chain_limit = CHAIN_LIMIT;
+    for (cond, value) in &spec.stubs {
+        machine.stubs.insert(cond.clone(), *value);
+    }
+
+    let result = (|| -> Result<(), SimError> {
+        machine.run_tag("minecraft:load")?;
+        for name in &spec.calls {
+            machine.call(&format!("t:{name}"))?;
+        }
+        Ok(())
+    })();
+
+    if let Some(kind) = &spec.sim_error {
+        match (kind.as_str(), result) {
+            ("chain-limit", Err(SimError::ChainLimit { .. })) => {}
+            (_, other) => panic!(
+                "{}: expected sim-error `{kind}`, got {other:?}",
+                path.display()
+            ),
+        }
+        return;
+    }
+    if let Err(err) = result {
+        panic!("{}: simulation failed: {err:?}", path.display());
+    }
+
+    for (holder, obj, expected) in &spec.expects {
+        let actual = machine.score(holder, obj);
+        assert_eq!(
+            actual,
+            Some(*expected),
+            "{}: expected {holder} {obj} = {expected}",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn programs() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("programs");
+    let mut files: Vec<PathBuf> = fs::read_dir(&dir)
+        .expect("read programs dir")
+        .map(|entry| entry.expect("dir entry").path())
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("sco"))
+        .collect();
+    files.sort();
+    assert!(!files.is_empty(), "no programs in {}", dir.display());
+    for file in files {
+        run_program(&file);
+    }
+}
+
+#[test]
+fn example_sum_squares() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("examples")
+        .join("sum_squares");
+    let (pack, _) = compile_dir(&src, "t").expect("sum_squares compiles");
+    let tmp = tempfile::tempdir().unwrap();
+    let pack_dir = tmp.path().join("pack");
+    pack.write_to(&pack_dir).unwrap();
+    let loaded = load_pack(&pack_dir).unwrap();
+    let mut machine = Machine::new(loaded);
+    machine.chain_limit = CHAIN_LIMIT;
+    machine.run_tag("minecraft:load").expect("load tag");
+    machine.call("t:main").expect("main");
+    assert_eq!(machine.score("#result", "test"), Some(285));
+}
