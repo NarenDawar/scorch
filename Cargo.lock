@@ -256,6 +256,7 @@ dependencies = [
  "clap",
  "scorch-codegen",
  "scorch-ir",
+ "scorch-opt",
  "scorch-sema",
  "scorch-sim",
  "scorch-syntax",
