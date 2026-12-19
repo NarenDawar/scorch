@@ -1,0 +1,21 @@
+---
+source: crates/scorch-ir/src/build.rs
+assertion_line: 946
+expression: "print_named(src, \"choose\")"
+---
+fn choose(v0: int) -> int
+b0(v0: int):
+  v1 = iconst 0
+  v2 = iconst 0
+  v3 = gt v0, v2
+  br v3, b1(), b2()
+b1():
+  v5 = iconst 1
+  v6 = add v0, v5
+  jump b3(v6)
+b2():
+  v8 = iconst 1
+  v9 = sub v0, v8
+  jump b3(v9)
+b3(v10: int):
+  ret v10

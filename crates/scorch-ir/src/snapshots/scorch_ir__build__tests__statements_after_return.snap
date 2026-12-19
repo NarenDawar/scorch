@@ -1,0 +1,9 @@
+---
+source: crates/scorch-ir/src/build.rs
+assertion_line: 1066
+expression: "print_named(src, \"dead_after_return\")"
+---
+fn dead_after_return() -> int
+b0():
+  v0 = iconst 1
+  ret v0
