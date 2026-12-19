@@ -61,6 +61,24 @@ fn valid_export_name(name: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
+fn reserved_export_name(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix('f') else {
+        return false;
+    };
+    !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn valid_score_holder(holder: &str) -> bool {
+    !holder.is_empty() && !holder.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+fn valid_score_objective(obj: &str) -> bool {
+    !obj.is_empty()
+        && obj
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'+' | b'-'))
+}
+
 fn block_has_break(block: &Block) -> bool {
     block.stmts.iter().any(stmt_has_break)
 }
@@ -181,6 +199,15 @@ impl<'a> Checker<'a> {
         });
     }
 
+    fn check_score_literals(&mut self, holder: &ast::StrLit, obj: &ast::StrLit) {
+        if !valid_score_holder(&holder.value) {
+            self.err("E0216", "invalid score holder/objective", holder.span);
+        }
+        if !valid_score_objective(&obj.value) {
+            self.err("E0216", "invalid score holder/objective", obj.span);
+        }
+    }
+
     fn collect(&mut self, files: &'a [ast::File]) {
         for (file_idx, file) in files.iter().enumerate() {
             for (item_idx, item) in file.items.iter().enumerate() {
@@ -207,6 +234,16 @@ impl<'a> Checker<'a> {
                             self.err(
                                 "E0212",
                                 format!("invalid export function name `{}`", f.name.name),
+                                f.name.span,
+                            );
+                        }
+                        if f.export && reserved_export_name(&f.name.name) {
+                            self.err(
+                                "E0212",
+                                format!(
+                                    "export function name `{}` is reserved (matches f<number>)",
+                                    f.name.name
+                                ),
                                 f.name.span,
                             );
                         }
@@ -248,7 +285,27 @@ impl<'a> Checker<'a> {
                         }
 
                         let mut params = Vec::new();
+                        let mut seen_params: HashMap<String, Span> = HashMap::new();
                         for (pi, (ident, tyname)) in f.params.iter().enumerate() {
+                            if let Some(prev_span) = seen_params.get(&ident.name).copied() {
+                                self.diags.push(Diagnostic {
+                                    code: "E0202",
+                                    message: format!("duplicate parameter `{}`", ident.name),
+                                    primary: ident.span,
+                                    labels: vec![
+                                        (
+                                            prev_span,
+                                            format!("`{}` first defined here", ident.name),
+                                        ),
+                                        (
+                                            ident.span,
+                                            format!("`{}` defined again here", ident.name),
+                                        ),
+                                    ],
+                                });
+                            } else {
+                                seen_params.insert(ident.name.clone(), ident.span);
+                            }
                             let lid = LocalId(pi as u32);
                             let ty = ty_from(*tyname);
                             params.push((lid, ty));
@@ -812,7 +869,8 @@ impl<'a> Checker<'a> {
                             );
                         }
                     }
-                    Place::Score { .. } => {
+                    Place::Score { holder, obj } => {
+                        self.check_score_literals(holder, obj);
                         target_info = Some((Ty::Int, value.span));
                     }
                 }
@@ -987,7 +1045,7 @@ impl<'a> Checker<'a> {
                 true
             }
             Stmt::Run { lit, .. } => {
-                if lit.value.contains('\n') {
+                if lit.value.contains('\n') || lit.value.contains('\r') {
                     self.err("E0214", "newline in run string", lit.span);
                 }
                 false
@@ -1069,10 +1127,16 @@ impl<'a> Checker<'a> {
                 self.check_binary_types(*op, lt, rt, l.span, r.span)
             }
             ExprKind::Call(ident, args) => self.check_call(expr, ident, args),
-            ExprKind::Score { .. } => Ty::Int,
+            ExprKind::Score { holder, obj } => {
+                self.check_score_literals(holder, obj);
+                Ty::Int
+            }
             ExprKind::Test(lit) => {
-                if lit.value.contains('\n') {
+                if lit.value.contains('\n') || lit.value.contains('\r') {
                     self.err("E0214", "newline in test string", lit.span);
+                }
+                if lit.value.trim().is_empty() {
+                    self.err("E0216", "empty test condition", lit.span);
                 }
                 Ty::Bool
             }

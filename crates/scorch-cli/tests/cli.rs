@@ -111,6 +111,77 @@ fn diagnostics_rendered() {
 }
 
 #[test]
+fn dot_path_derives_default_namespace() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("demo_src");
+    write_src(&src, "main.sco", "export fn main() -> int { return 42; }\n");
+    let out = tmp.path().join("pack");
+    let build = scorch()
+        .current_dir(&src)
+        .arg("build")
+        .arg(".")
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert!(out.join("data/demo_src/function/main.mcfunction").is_file());
+    let run = scorch()
+        .current_dir(&src)
+        .arg("run")
+        .arg(".")
+        .arg("main")
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&run.stdout).contains("result: 42"),
+        "{}",
+        String::from_utf8_lossy(&run.stdout)
+    );
+}
+
+#[test]
+fn deep_inputs_build() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("src");
+    let mut text = String::from("export fn main() {\n    var x = 0;\n");
+    for _ in 0..1000 {
+        text.push_str("    if x > 0 { x -= 1; }\n");
+    }
+    text.push_str("    let y = 1");
+    for _ in 0..999 {
+        text.push_str(" + 1");
+    }
+    text.push_str(";\n}\n");
+    write_src(&src, "main.sco", &text);
+    let out = tmp.path().join("pack");
+    let output = scorch()
+        .arg("build")
+        .arg(&src)
+        .arg("-o")
+        .arg(&out)
+        .arg("--ns")
+        .arg("demo")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(out.join("data/demo/function/main.mcfunction").is_file());
+}
+
+#[test]
 fn opt_levels() {
     let tmp = tempfile::tempdir().unwrap();
     let src = tmp.path().join("src");

@@ -336,6 +336,91 @@ fn sum_squares(n: int) -> int {
     }
 
     #[test]
+    fn e0202_duplicate_parameter_name() {
+        let srcs = ["fn f(a: int, a: int) {}"];
+        let ds = errors_of(&srcs);
+        let d = code(&ds, "E0202");
+        assert_eq!(span_text(&srcs, d.primary), "a");
+        assert_eq!(d.labels.len(), 2);
+        assert_eq!(span_text(&srcs, d.labels[0].0), "a");
+        assert_eq!(span_text(&srcs, d.labels[1].0), "a");
+    }
+
+    #[test]
+    fn e0212_reserved_export_name() {
+        let srcs = ["export fn f12() {}"];
+        let ds = errors_of(&srcs);
+        let d = code(&ds, "E0212");
+        assert_eq!(span_text(&srcs, d.primary), "f12");
+        assert!(d.message.contains("reserved"), "{}", d.message);
+    }
+
+    #[test]
+    fn e0216_invalid_score_holder_and_objective() {
+        let cases: Vec<(String, &str)> = vec![
+            (r##"fn f() { let x = score("", "obj"); }"##.to_string(), "\"\""),
+            (r##"fn f() { let x = score("#a b", "obj"); }"##.to_string(), "\"#a b\""),
+            (
+                "fn f() { let x = score(\"#a\tb\", \"obj\"); }".to_string(),
+                "\"#a\tb\"",
+            ),
+            (
+                "fn f() { let x = score(\"#a\u{1}b\", \"obj\"); }".to_string(),
+                "\"#a\u{1}b\"",
+            ),
+            (r##"fn f() { let x = score("#a", ""); }"##.to_string(), "\"\""),
+            (
+                r##"fn f() { let x = score("#a", "bad!"); }"##.to_string(),
+                "\"bad!\"",
+            ),
+            (
+                r##"fn f() { score("#a b", "obj") = 1; }"##.to_string(),
+                "\"#a b\"",
+            ),
+            (
+                r##"fn f() { score("#a", "bad!" ) = 1; }"##.to_string(),
+                "\"bad!\"",
+            ),
+        ];
+        for (src, expected) in cases {
+            let srcs = [src.as_str()];
+            let ds = errors_of(&srcs);
+            let d = code(&ds, "E0216");
+            assert_eq!(span_text(&srcs, d.primary), expected);
+        }
+    }
+
+    #[test]
+    fn e0214_carriage_return_in_run_and_test() {
+        let srcs = ["fn f() { run \"say a\rb\"; }"];
+        let ds = errors_of(&srcs);
+        let d = code(&ds, "E0214");
+        assert_eq!(span_text(&srcs, d.primary), "\"say a\rb\"");
+        let srcs = ["fn f() { let b = test(\"entity @a\rentity @b\"); }"];
+        let ds = errors_of(&srcs);
+        let d = code(&ds, "E0214");
+        assert_eq!(span_text(&srcs, d.primary), "\"entity @a\rentity @b\"");
+    }
+
+    #[test]
+    fn e0216_empty_test_condition() {
+        for src in [
+            r#"fn f() { let b = test(""); }"#,
+            r#"fn f() { let b = test("   "); }"#,
+            "fn f() { let b = test(\" \t \"); }",
+        ] {
+            let srcs = [src];
+            let ds = errors_of(&srcs);
+            let d = code(&ds, "E0216");
+            assert!(
+                span_text(&srcs, d.primary).starts_with('"'),
+                "{}",
+                span_text(&srcs, d.primary)
+            );
+        }
+    }
+
+    #[test]
     fn e0213_non_constant_initializer() {
         let srcs = ["fn f() -> int { return 1; } const X: int = f();"];
         let ds = errors_of(&srcs);
