@@ -1,0 +1,16 @@
+---
+source: crates/scorch-ir/src/build.rs
+assertion_line: 1041
+expression: "print_named(src, \"bump\")"
+---
+fn bump() -> unit
+b0():
+  v0 = score_load "#r" "obj"
+  v1 = iconst 3
+  v2 = add v0, v1
+  score_store "#r" "obj", v2
+  v3 = score_load "#r" "obj"
+  v4 = iconst 2
+  v5 = mul v3, v4
+  score_store "#r" "obj", v5
+  ret

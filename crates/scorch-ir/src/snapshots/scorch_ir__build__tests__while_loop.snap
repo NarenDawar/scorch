@@ -1,0 +1,20 @@
+---
+source: crates/scorch-ir/src/build.rs
+assertion_line: 962
+expression: "print_named(src, \"countdown\")"
+---
+fn countdown(v0: int) -> int
+b0(v0: int):
+  v1 = iconst 0
+  v2 = iconst 0
+  jump b1(v2, v1)
+b1(v3: int, v12: int):
+  v5 = lt v3, v0
+  br v5, b2(), b3()
+b2():
+  v8 = add v12, v3
+  v9 = iconst 1
+  v10 = add v3, v9
+  jump b1(v10, v8)
+b3():
+  ret v12

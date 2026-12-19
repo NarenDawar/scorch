@@ -1,0 +1,22 @@
+---
+source: crates/scorch-ir/src/build.rs
+assertion_line: 976
+expression: "print_named(src, \"sum_to\")"
+---
+fn sum_to(v0: int) -> int
+b0(v0: int):
+  v1 = iconst 0
+  v2 = iconst 0
+  jump b1(v2, v1)
+b1(v3: int, v12: int):
+  v4 = lt v3, v0
+  br v4, b2(), b3()
+b2():
+  v7 = add v12, v3
+  jump b4()
+b3():
+  ret v12
+b4():
+  v9 = iconst 1
+  v10 = add v3, v9
+  jump b1(v10, v7)
