@@ -1,0 +1,15 @@
+execute unless score #one probe = #two probe run scoreboard players add q15_unless probe 1
+execute unless score #one probe = #two probe run scoreboard players add q15_unless probe 1
+execute unless score #one probe = #two probe run scoreboard players add q15_unless probe 1
+execute unless score #one probe = #two probe run scoreboard players add q15_unless probe 1
+execute unless score #one probe = #two probe run scoreboard players add q15_unless probe 1
+execute unless score #one probe = #two probe run scoreboard players add q15_unless probe 1
+execute unless score #one probe = #two probe run scoreboard players add q15_unless probe 1
+execute unless score #one probe = #two probe run scoreboard players add q15_unless probe 1
+execute unless score #one probe = #two probe run scoreboard players add q15_unless probe 1
+execute unless score #one probe = #two probe run scoreboard players add q15_unless probe 1
+execute unless score #one probe = #two probe run scoreboard players add q15_unless probe 1
+execute unless score #one probe = #two probe run scoreboard players add q15_unless probe 1
+execute unless score #one probe = #two probe run scoreboard players add q15_unless probe 1
+execute unless score #one probe = #two probe run scoreboard players add q15_unless probe 1
+execute unless score #one probe = #two probe run scoreboard players add q15_unless probe 1
