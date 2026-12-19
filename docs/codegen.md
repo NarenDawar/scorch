@@ -71,3 +71,48 @@ line) is emitted before an instruction when its source line differs from the
 last comment emitted in that block function. Comments reset for each block
 function and are never emitted in edge functions. Terminators carry no span in
 the IR, so a terminator uses the line of the block's last instruction.
+
+## Optimizing back end (-O1/-O2)
+
+At `-O1`/`-O2` the IR is optimized after verification and then lowered with
+register allocation and instruction selection.
+
+### Naive layout
+
+- Emit only functions reachable through `Call`s from `export`, `tick` or
+  `load` functions. Within a function emit only blocks in `reverse_postorder`.
+- Each emitted block is one function named by `Names::block_fn`. Values are
+  held in `$f<id>.r<k>` registers from `Alloc`; constants used as operation
+  operands live in `$c.<n>` / `$c.m<|n|>` holders initialized in `__/load`.
+- Private entry blocks copy each parameter holder into its parameter register.
+- Edge functions hold branch argument copies and are created only when the
+  copies are nonempty after dropping `d == s` pairs.
+
+### Instruction selection
+
+| IR | Emitted lines |
+|---|---|
+| `Iconst c` | `scoreboard players set r(d) O c` when the result has a register. |
+| `Binary(Add/Mul/Min/Max, a, b)` | Swap if `a` is a constant and `b` is not. |
+| `Binary(op, a, b)` | Copy `r(a)` to `r(d)` if different. Nonconstant `b`: `operation r(d) O <op>= r(b) O` (`+= -= *= /= %= < >`). Add/Sub with constant: `add`/`remove` by sign, `0` emits nothing, `i32::MIN` uses the `$c.m2147483648` holder. Other ops with constant `c`: `operation r(d) O <op>= <const_holder(c)> O`. Both constants: `a` has a register. |
+| `Neg(a)` | `set r(d) O 0`, then `operation r(d) O -= r(a) O`. |
+| Fused `Cmp`/`Not`/`RawTest` | Emit nothing; the branch uses the condition directly. |
+| Materialized `Cmp`/`Not`/`RawTest` | `execute store success score r(d) O <cond>`. |
+| `Call(g, args)` | Copy each `r(arg)` into param holder `g`, `function block_fn(g, 0)`, copy `ret(g)` into `r(d)` when it has a register. |
+| `ScoreLoad` | `operation r(d) O = holder t`. |
+| `ScoreStore` | Constant value: `set holder t c`; else `operation holder t = r(value) O`. |
+| `RawCmd(s)` | Verbatim. |
+| `Return(Some(v))` | Constant: `set ret O c`; else `operation ret O = r(v) O`. |
+
+### Conditions
+
+- Fused `Cmp(op, a, b)`: swap and mirror when `a` is constant and `b` is not.
+  With constant `c`: `Lt` → `if score r(a) O matches ..<c-1>`, `Le` →
+  `matches ..c`, `Gt` → `matches <c+1>..`, `Ge` → `matches c..`, `Eq` →
+  `if ... matches c`, `Ne` → `unless ... matches c`. If `c-1` or `c+1`
+  overflows, compare against `const_holder(c)` instead. Without constants:
+  `if score r(a) O < <= > >= = r(b) O`; `Ne` is `unless ... =`.
+- Fused `Not(x)`: `if score r(x) O matches 0`.
+- Fused `RawTest(s)`: `if s`.
+- Any other branch value: `if score r(v) O matches 1`.
+- Constant holders used by selection are added to `__/load` in ascending order.

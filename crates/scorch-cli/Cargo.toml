@@ -16,6 +16,7 @@ scorch-syntax = { path = "../scorch-syntax" }
 scorch-sema = { path = "../scorch-sema" }
 scorch-ir = { path = "../scorch-ir" }
 scorch-codegen = { path = "../scorch-codegen" }
+scorch-opt = { path = "../scorch-opt" }
 scorch-sim = { path = "../scorch-sim" }
 clap = { version = "4", features = ["derive"] }
 

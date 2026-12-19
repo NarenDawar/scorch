@@ -241,7 +241,7 @@ fn copy_block_args(
     emit_parallel_copy(f, obj, names, &pairs, out);
 }
 
-fn emit_parallel_copy(
+pub(crate) fn emit_parallel_copy(
     f: FuncId,
     obj: &str,
     names: &Names,

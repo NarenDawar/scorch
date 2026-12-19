@@ -69,4 +69,16 @@ impl Names {
     pub(crate) fn temp(&self, f: FuncId, k: u32) -> String {
         format!("$f{}.t{}", f.0, k)
     }
+
+    pub fn reg(&self, f: FuncId, k: u32) -> String {
+        format!("$f{}.r{}", f.0, k)
+    }
+
+    pub fn const_holder(n: i32) -> String {
+        if n >= 0 {
+            format!("$c.{n}")
+        } else {
+            format!("$c.m{}", -(n as i64))
+        }
+    }
 }
