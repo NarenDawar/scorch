@@ -34,6 +34,7 @@ struct State {
     conts: Vec<Cont>,
     total: u64,
     max_depth: u32,
+    result: (bool, i32),
 }
 
 pub struct Machine {
@@ -71,6 +72,7 @@ impl Machine {
             conts: Vec::new(),
             total: 0,
             max_depth: 1,
+            result: (true, 0),
         };
         self.charge(&mut st, 1)?;
         self.run_state(&mut st)?;
@@ -94,6 +96,7 @@ impl Machine {
             conts: Vec::new(),
             total: 0,
             max_depth: 0,
+            result: (true, 0),
         };
         for fname in funcs {
             if fname.starts_with('#') {
@@ -198,10 +201,14 @@ impl Machine {
         loop {
             let base = st.frames.last().map_or(0, |f| f.cont_base);
             if st.conts.len() <= base {
+                st.result = result;
                 return Ok(());
             }
             match st.conts.pop() {
-                None => return Ok(()),
+                None => {
+                    st.result = result;
+                    return Ok(());
+                }
                 Some(Cont::Execute(stores)) => {
                     result = self.apply_stores(stores, result)?;
                 }
@@ -307,16 +314,26 @@ impl Machine {
                     }
                 }
                 self.charge(st, cost)?;
-                // Stack is LIFO, so push in reverse to run the tag in order.
-                let cont_base = st.conts.len();
-                for f in funcs.into_iter().rev() {
-                    st.frames.push(Frame {
-                        func: f,
-                        pc: 0,
-                        cont_base,
-                    });
+                let caller_depth = st.frames.len() as u32;
+                let mut result = (true, 0);
+                for f in funcs {
+                    let mut sub = State {
+                        frames: vec![Frame {
+                            func: f,
+                            pc: 0,
+                            cont_base: 0,
+                        }],
+                        conts: Vec::new(),
+                        total: st.total,
+                        max_depth: 1,
+                        result: (true, 0),
+                    };
+                    self.run_state(&mut sub)?;
+                    st.total = sub.total;
+                    st.max_depth = st.max_depth.max(caller_depth + sub.max_depth);
+                    result = sub.result;
                 }
-                self.note_depth(st);
+                self.finish_command(st, result)?;
             }
             Cmd::Return(value) => {
                 self.charge(st, cost)?;
@@ -342,21 +359,23 @@ impl Machine {
                 self.charge(st, cost)?;
                 self.require_objective(&h.obj)?;
                 self.put_score(&h.name, &h.obj, value);
-                self.finish_command(st, (true, 1))?;
+                self.finish_command(st, (true, value))?;
             }
             Cmd::Add(h, amount) => {
                 self.charge(st, cost)?;
                 self.require_objective(&h.obj)?;
                 let cur = self.get_score(&h.name, &h.obj).unwrap_or(0);
-                self.put_score(&h.name, &h.obj, cur.wrapping_add(amount));
-                self.finish_command(st, (true, 1))?;
+                let value = cur.wrapping_add(amount);
+                self.put_score(&h.name, &h.obj, value);
+                self.finish_command(st, (true, value))?;
             }
             Cmd::Remove(h, amount) => {
                 self.charge(st, cost)?;
                 self.require_objective(&h.obj)?;
                 let cur = self.get_score(&h.name, &h.obj).unwrap_or(0);
-                self.put_score(&h.name, &h.obj, cur.wrapping_sub(amount));
-                self.finish_command(st, (true, 1))?;
+                let value = cur.wrapping_sub(amount);
+                self.put_score(&h.name, &h.obj, value);
+                self.finish_command(st, (true, value))?;
             }
             Cmd::Get(h) => {
                 self.charge(st, cost)?;
@@ -409,11 +428,11 @@ impl Machine {
             OpKind::Swap => {
                 self.put_score(&target.name, &target.obj, src);
                 self.put_score(&source.name, &source.obj, tgt);
-                return Ok((true, 1));
+                return Ok((true, src));
             }
         };
         self.put_score(&target.name, &target.obj, value);
-        Ok((true, 1))
+        Ok((true, value))
     }
 
     fn eval_cond(&self, cond: &Cond) -> Result<bool, SimError> {
@@ -426,13 +445,8 @@ impl Machine {
             Cond::ScoreCmp(a, cmp, b) => {
                 self.require_objective(&a.obj)?;
                 self.require_objective(&b.obj)?;
-                let (Some(av), Some(bv)) = (
-                    self.get_score(&a.name, &a.obj),
-                    self.get_score(&b.name, &b.obj),
-                ) else {
-                    // Unset scores compare false.
-                    return Ok(false);
-                };
+                let av = self.get_score(&a.name, &a.obj).unwrap_or(0);
+                let bv = self.get_score(&b.name, &b.obj).unwrap_or(0);
                 Ok(match cmp {
                     CmpKind::Lt => av < bv,
                     CmpKind::Le => av <= bv,
@@ -443,9 +457,7 @@ impl Machine {
             }
             Cond::ScoreMatches(h, range) => {
                 self.require_objective(&h.obj)?;
-                let Some(v) = self.get_score(&h.name, &h.obj) else {
-                    return Ok(false);
-                };
+                let v = self.get_score(&h.name, &h.obj).unwrap_or(0);
                 Ok(range_matches(v, *range))
             }
         }
@@ -722,6 +734,74 @@ mod tests {
         m.call("d:main").unwrap();
         assert_eq!(m.score("x", "o"), Some(7));
         assert_eq!(m.score("y", "o"), Some(0));
+    }
+
+    #[test]
+    fn unset_score_condition_reads_zero() {
+        let mut m = machine(&[(
+            "d:main",
+            "scoreboard objectives add o dummy\n\
+             execute if score $x o matches 0 run scoreboard players set $r o 1\n\
+             execute if score $x o = $y o run scoreboard players set $s o 1",
+        )]);
+        m.call("d:main").unwrap();
+        assert_eq!(m.score("$r", "o"), Some(1));
+        assert_eq!(m.score("$s", "o"), Some(1));
+    }
+
+    #[test]
+    fn tag_call_inside_function() {
+        let mut m = machine_with_tag(
+            &[
+                ("t:a", "scoreboard players add $n o 1"),
+                ("t:b", "scoreboard players add $n o 10"),
+                (
+                    "t:main",
+                    "scoreboard objectives add o dummy\n\
+                     function #t:all\n\
+                     scoreboard players add $n o 100",
+                ),
+                (
+                    "t:stored",
+                    "scoreboard objectives add o dummy\n\
+                     execute store result score $r o run function #t:all\n\
+                     scoreboard players set $done o 1",
+                ),
+            ],
+            "t:all",
+            &["t:a", "t:b"],
+        );
+        let stats = m.call("t:main").unwrap();
+        assert_eq!(m.score("$n", "o"), Some(111));
+        assert_eq!(stats.max_depth, 2);
+        m.call("t:stored").unwrap();
+        assert_eq!(m.score("$done", "o"), Some(1));
+    }
+
+    #[test]
+    fn store_result_of_scoreboard_ops() {
+        let mut m = machine(&[
+            (
+                "d:set",
+                "scoreboard objectives add o dummy\n\
+                 execute store result score $r o run scoreboard players set $a o 7",
+            ),
+            (
+                "d:add",
+                "execute store result score $r o run scoreboard players add $a o 5",
+            ),
+            (
+                "d:op",
+                "scoreboard players set $b o 3\n\
+                 execute store result score $r o run scoreboard players operation $a o *= $b o",
+            ),
+        ]);
+        m.call("d:set").unwrap();
+        assert_eq!(m.score("$r", "o"), Some(7));
+        m.call("d:add").unwrap();
+        assert_eq!(m.score("$r", "o"), Some(12));
+        m.call("d:op").unwrap();
+        assert_eq!(m.score("$r", "o"), Some(36));
     }
 
     #[test]
