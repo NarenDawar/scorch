@@ -130,15 +130,22 @@ fn select_inst(
             };
             let mut a = *a;
             let mut b = *bv;
+            let commutative =
+                matches!(op, BinOp::Add | BinOp::Mul | BinOp::Min | BinOp::Max);
             let a_const = consts.contains_key(&a);
             let b_const = consts.contains_key(&b);
-            if matches!(op, BinOp::Add | BinOp::Mul | BinOp::Min | BinOp::Max)
-                && a_const
-                && !b_const
-            {
+            if commutative && a_const && !b_const {
                 std::mem::swap(&mut a, &mut b);
             }
             let rd = reg(cx, d);
+            if commutative {
+                let rd_index = reg_opt(cx, d);
+                let ra_index = reg_opt(cx, a);
+                let rb_index = reg_opt(cx, b);
+                if rb_index.is_some() && rb_index == rd_index && ra_index != rd_index {
+                    std::mem::swap(&mut a, &mut b);
+                }
+            }
             let ra = reg(cx, a);
             if rd != ra {
                 out.push(copy_line(&rd, &obj, &ra));
@@ -373,7 +380,7 @@ fn condition_for_value(
 fn block_call_copies(cx: &Ctx, call: &BlockCall) -> Vec<(String, String)> {
     let target = &cx.f.blocks[call.block.0 as usize];
     let mut pairs = Vec::new();
-    for (i, &param) in target.params.iter().enumerate() {
+    for (i, &param) in target.params.iter().enumerate().rev() {
         if reg_opt(cx, param).is_none() {
             continue;
         }

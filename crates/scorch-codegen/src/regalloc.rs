@@ -164,6 +164,20 @@ fn add_interference(graph: &mut [BTreeSet<usize>], candidate: &[bool], a: Value,
     }
 }
 
+fn try_merge(uf: &mut UnionFind, interferes: &[BTreeSet<usize>], a: usize, b: usize) {
+    let ra = uf.find(a);
+    let rb = uf.find(b);
+    if ra == rb {
+        return;
+    }
+    let conflict = uf.members[ra]
+        .iter()
+        .any(|&x| uf.members[rb].iter().any(|&y| interferes[x].contains(&y)));
+    if !conflict {
+        uf.union_roots(rb, ra);
+    }
+}
+
 pub fn allocate(f: &Function, live: &Liveness) -> Alloc {
     let nvals = f.value_types.len();
     let rpo = reverse_postorder(f);
@@ -212,7 +226,9 @@ pub fn allocate(f: &Function, live: &Liveness) -> Alloc {
                 }
             }
             match &inst.kind {
-                InstKind::Binary(_, _, b) if !is_immediate_only(f, *b) => {
+                InstKind::Binary(op, _, b)
+                    if !is_commutative(*op) && !is_immediate_only(f, *b) =>
+                {
                     add_interference(&mut interferes, &candidate, r, *b);
                 }
                 InstKind::Neg(a) => {
@@ -260,6 +276,25 @@ pub fn allocate(f: &Function, live: &Liveness) -> Alloc {
         (back as u8, rpo_pos[t])
     });
 
+    let mut arg_targets: Vec<Vec<(usize, usize)>> = vec![Vec::new(); nvals];
+    for (bi, block) in f.blocks.iter().enumerate() {
+        if !live_block.get(bi).copied().unwrap_or(false) {
+            continue;
+        }
+        for call in block_calls(&block.term) {
+            let t = call.block.0 as usize;
+            if t >= f.blocks.len() || !live_block[t] {
+                continue;
+            }
+            for (i, &a) in call.args.iter().enumerate() {
+                let ai = a.0 as usize;
+                if ai < nvals {
+                    arg_targets[ai].push((t, i));
+                }
+            }
+        }
+    }
+
     let mut uf = UnionFind::new(nvals);
     for e in edges {
         let target = &f.blocks[e.call.block.0 as usize];
@@ -272,18 +307,32 @@ pub fn allocate(f: &Function, live: &Liveness) -> Alloc {
             if !candidate[pi] || !candidate[ai] {
                 continue;
             }
-            let rp = uf.find(pi);
-            let ra = uf.find(ai);
-            if rp == ra {
+            try_merge(&mut uf, &interferes, pi, ai);
+        }
+    }
+
+    for &bid in &rpo {
+        let block = &f.blocks[bid.0 as usize];
+        for inst in &block.insts {
+            let Some(d) = inst.result else {
+                continue;
+            };
+            let InstKind::Binary(op, a, b) = &inst.kind else {
+                continue;
+            };
+            let di = d.0 as usize;
+            if di >= nvals || !candidate[di] {
                 continue;
             }
-            let conflict = uf.members[rp].iter().any(|&x| {
-                uf.members[ra]
-                    .iter()
-                    .any(|&y| interferes[x].contains(&y))
-            });
-            if !conflict {
-                uf.union_roots(rp, ra);
+            let ai = a.0 as usize;
+            if ai < nvals && candidate[ai] {
+                try_merge(&mut uf, &interferes, di, ai);
+            }
+            if is_commutative(*op) {
+                let bi = b.0 as usize;
+                if bi < nvals && candidate[bi] {
+                    try_merge(&mut uf, &interferes, di, bi);
+                }
             }
         }
     }
@@ -308,8 +357,21 @@ pub fn allocate(f: &Function, live: &Liveness) -> Alloc {
                 }
             }
         }
+        let mut avoid = BTreeSet::new();
+        for &m in &uf.members[root] {
+            for &(target, arg_index) in &arg_targets[m] {
+                for (j, &p) in f.blocks[target].params.iter().enumerate() {
+                    if j == arg_index {
+                        continue;
+                    }
+                    if let Some(r) = reg_of.get(p.0 as usize).copied().flatten() {
+                        avoid.insert(r);
+                    }
+                }
+            }
+        }
         let mut reg = 0u32;
-        while used.contains(&reg) {
+        while used.contains(&reg) || avoid.contains(&reg) {
             reg += 1;
         }
         for &m in &uf.members[root] {
@@ -360,7 +422,9 @@ pub fn check_alloc(
             check_point(&point, format!("b{bi} after inst {ii}"))?;
             if let Some(r) = inst.result {
                 match &inst.kind {
-                    InstKind::Binary(_, _, b) if !is_immediate_only(f, *b) => {
+                    InstKind::Binary(op, a, b)
+                        if !is_commutative(*op) && *a != *b && !is_immediate_only(f, *b) =>
+                    {
                         if reg(r) == reg(*b) {
                             return Err(format!(
                                 "{}: result v{} and rhs v{} share register after b{bi} inst {ii}",
@@ -495,6 +559,190 @@ mod tests {
             }
         }
         panic!("instruction not found in {}", f.name);
+    }
+
+    fn compile_o2_with_map(src: &str) -> (Module, SourceMap) {
+        let mut map = SourceMap::default();
+        let file = map.add(PathBuf::from("main.sco"), src.to_string());
+        let tokens = lexer::lex(file, src).expect("lex");
+        let mut next_id = 0u32;
+        let ast = parser::parse_file(file, &tokens, &mut next_id).expect("parse");
+        let files = vec![ast];
+        let sema = scorch_sema::analyze(&files).expect("sema");
+        let mut module = scorch_ir::build::build_module(&files, &sema);
+        assert_eq!(scorch_ir::verify::verify(&module), Ok(()));
+        scorch_opt::optimize(&mut module, OptLevel::O2);
+        assert_eq!(scorch_ir::verify::verify(&module), Ok(()));
+        (module, map)
+    }
+
+    fn lower_o2(src: &str) -> (Module, BTreeMap<String, Vec<String>>) {
+        let (m, map) = compile_o2_with_map(src);
+        let names = crate::names::Names::new("d", &m);
+        let (out, _) = crate::opt_lower::lower_module_opt(&m, &names, &map);
+        (m, out)
+    }
+
+    fn value_defined_by<F: Fn(&InstKind) -> bool>(f: &Function, pred: F) -> Value {
+        for block in &f.blocks {
+            for inst in &block.insts {
+                if pred(&inst.kind) {
+                    return inst.result.expect("result");
+                }
+            }
+        }
+        panic!("value not found in {}", f.name);
+    }
+
+    fn reg_name(m: &Module, f: &Function, reg: Option<u32>) -> String {
+        let fid = m
+            .funcs
+            .iter()
+            .position(|g| std::ptr::eq(g, f) || g.name == f.name)
+            .expect("function id");
+        crate::names::Names::new("d", m).reg(scorch_sema::FuncId(fid as u32), reg.expect("register"))
+    }
+
+    #[test]
+    fn two_address_reuses_dying_operand() {
+        let src = r##"
+export fn f() -> int {
+    let m = score("#m", "o");
+    var b = 2;
+    while b < m {
+        b = b * b % m;
+    }
+    return b;
+}
+"##;
+        let (m, out) = lower_o2(src);
+        let f = find_fn(&m, "f");
+        let live = Liveness::compute(f);
+        let alloc = allocate(f, &live);
+        assert_eq!(check_alloc(f, &live, &alloc), Ok(()));
+        let (bi, ii) = find_inst(f, |k| matches!(k, InstKind::Binary(BinOp::Mul, _, _)));
+        let inst = &f.blocks[bi.0 as usize].insts[ii];
+        let InstKind::Binary(BinOp::Mul, a, b) = &inst.kind else {
+            unreachable!()
+        };
+        let d = inst.result.expect("result");
+        assert_eq!(
+            alloc.reg_of[d.0 as usize], alloc.reg_of[b.0 as usize],
+            "mul result v{} should share rhs v{} register",
+            d.0, b.0
+        );
+        assert_eq!(alloc.reg_of[d.0 as usize], alloc.reg_of[a.0 as usize]);
+        let rd = reg_name(&m, f, alloc.reg_of[d.0 as usize]);
+        let all: Vec<&String> = out.values().flatten().collect();
+        let mul_idx = all
+            .iter()
+            .position(|l| l.contains(" *="))
+            .unwrap_or_else(|| panic!("no mul line: {out:?}"));
+        let mul_line = all[mul_idx];
+        assert!(
+            mul_line.starts_with(&format!("scoreboard players operation {rd} __d *=")),
+            "unexpected mul line: {mul_line} in {out:?}"
+        );
+        let prev = all[..mul_idx]
+            .iter()
+            .rev()
+            .find(|l| !l.trim_start().starts_with('#'));
+        if let Some(prev) = prev {
+            assert!(
+                !(prev.contains("__d = ") && prev.contains(&rd)),
+                "copy precedes mul: {out:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn commutative_reuses_right_operand() {
+        let src = r##"
+export fn f() -> int {
+    let x = score("#x", "o");
+    let q = score("#q", "o");
+    let t = x + q;
+    score("#t", "o") = t;
+    return x;
+}
+"##;
+        let (m, out) = lower_o2(src);
+        let f = find_fn(&m, "f");
+        let live = Liveness::compute(f);
+        let alloc = allocate(f, &live);
+        assert_eq!(check_alloc(f, &live, &alloc), Ok(()));
+        let x = value_defined_by(f, |k| matches!(k, InstKind::ScoreLoad { holder, .. } if holder == "#x"));
+        let q = value_defined_by(f, |k| matches!(k, InstKind::ScoreLoad { holder, .. } if holder == "#q"));
+        let (bi, ii) = find_inst(f, |k| matches!(k, InstKind::Binary(BinOp::Add, _, _)));
+        let inst = &f.blocks[bi.0 as usize].insts[ii];
+        let InstKind::Binary(BinOp::Add, a, b) = &inst.kind else {
+            unreachable!()
+        };
+        assert_eq!(*a, x);
+        assert_eq!(*b, q);
+        let t = inst.result.expect("result");
+        assert_eq!(alloc.reg_of[t.0 as usize], alloc.reg_of[q.0 as usize]);
+        assert_ne!(alloc.reg_of[t.0 as usize], alloc.reg_of[x.0 as usize]);
+        let rt = reg_name(&m, f, alloc.reg_of[t.0 as usize]);
+        let rq = reg_name(&m, f, alloc.reg_of[q.0 as usize]);
+        let rx = reg_name(&m, f, alloc.reg_of[x.0 as usize]);
+        let all: Vec<&String> = out.values().flatten().collect();
+        assert!(
+            all.iter().any(|l| **l == format!("scoreboard players operation {rq} __d += {rx} __d")),
+            "expected add using rhs register, got {out:?}"
+        );
+        assert!(
+            !all.iter().any(|l| **l == format!("scoreboard players operation {rt} __d = {rx} __d")),
+            "unexpected copy before add: {out:?}"
+        );
+    }
+
+    #[test]
+    fn non_commutative_never_shares_rhs() {
+        let src = r##"
+export fn f() -> int {
+    let x = score("#x", "o");
+    let q = score("#q", "o");
+    let d = x - q;
+    score("#t", "o") = d;
+    return x;
+}
+"##;
+        let (m, _out) = lower_o2(src);
+        let f = find_fn(&m, "f");
+        let live = Liveness::compute(f);
+        let alloc = allocate(f, &live);
+        assert_eq!(check_alloc(f, &live, &alloc), Ok(()));
+        let q = value_defined_by(f, |k| matches!(k, InstKind::ScoreLoad { holder, .. } if holder == "#q"));
+        let (bi, ii) = find_inst(f, |k| matches!(k, InstKind::Binary(BinOp::Sub, _, _)));
+        let inst = &f.blocks[bi.0 as usize].insts[ii];
+        let InstKind::Binary(BinOp::Sub, _a, b) = &inst.kind else {
+            unreachable!()
+        };
+        assert_eq!(*b, q);
+        let d = inst.result.expect("result");
+        assert_ne!(
+            alloc.reg_of[d.0 as usize], alloc.reg_of[q.0 as usize],
+            "sub result must not share dying rhs register"
+        );
+    }
+
+    #[test]
+    fn no_copy_cycle_isqrt_loop() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("bench")
+            .join("isqrt")
+            .join("main.sco");
+        let text = fs::read_to_string(&path).expect("read isqrt");
+        let (_m, out) = lower_o2(&text);
+        for (name, lines) in &out {
+            assert!(
+                !lines.iter().any(|l| l.contains("$f0.t")),
+                "copy temp in {name}: {lines:?}"
+            );
+        }
     }
 
     #[test]
