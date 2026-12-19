@@ -118,6 +118,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "scorch-ir"
+version = "0.1.0"
+dependencies = [
+ "insta",
+ "scorch-sema",
+ "scorch-syntax",
+]
+
+[[package]]
 name = "scorch-mc"
 version = "0.1.0"
 

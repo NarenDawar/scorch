@@ -1,0 +1,20 @@
+---
+source: crates/scorch-ir/src/print.rs
+assertion_line: 229
+expression: print_function(&loop_func())
+---
+fn sum_squares(v0: int) -> int
+b0(v0: int):
+  v1 = iconst 0
+  jump b1(v1, v0)
+b1(v2: int, v3: int):
+  v4 = lt v3, v0
+  br v4, b2(v2, v3), b3(v2)
+b2(v5: int, v6: int):
+  v7 = mul v6, v6
+  v8 = add v5, v7
+  v9 = iconst 1
+  v10 = add v6, v9
+  jump b1(v8, v10)
+b3(v11: int):
+  ret v11
