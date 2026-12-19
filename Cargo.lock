@@ -284,6 +284,11 @@ dependencies = [
 [[package]]
 name = "scorch-mc"
 version = "0.1.0"
+dependencies = [
+ "scorch-cli",
+ "scorch-sim",
+ "tempfile",
+]
 
 [[package]]
 name = "scorch-sema"
