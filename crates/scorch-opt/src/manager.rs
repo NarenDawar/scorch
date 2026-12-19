@@ -3,7 +3,7 @@ use scorch_ir::verify::verify;
 use scorch_ir::Module;
 
 use crate::{
-    OptLevel, Pass, cfg::SimplifyCfg, dce::Dce, fold::Fold, sccp::Sccp, simplify::Simplify,
+    Inline, OptLevel, Pass, cfg::SimplifyCfg, dce::Dce, fold::Fold, sccp::Sccp, simplify::Simplify,
 };
 
 const MAX_ROUNDS: usize = 8;
@@ -18,6 +18,7 @@ pub(crate) fn run(m: &mut Module, level: OptLevel) {
             Box::new(Dce),
         ],
         OptLevel::O2 => vec![
+            Box::new(Inline::default()),
             Box::new(Sccp),
             Box::new(Fold),
             Box::new(Simplify),

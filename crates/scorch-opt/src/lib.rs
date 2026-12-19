@@ -5,6 +5,7 @@ use scorch_ir::{Function, InstKind, Module, Terminator, Value};
 pub mod cfg;
 pub mod dce;
 pub mod fold;
+pub mod inline;
 pub mod manager;
 pub mod purity;
 pub mod sccp;
@@ -13,6 +14,7 @@ pub mod simplify;
 pub use cfg::SimplifyCfg;
 pub use dce::Dce;
 pub use fold::Fold;
+pub use inline::Inline;
 pub use sccp::Sccp;
 pub use simplify::Simplify;
 

@@ -1,0 +1,34 @@
+---
+source: crates/scorch-opt/src/inline.rs
+assertion_line: 317
+expression: "before_after(&before, &after)"
+---
+=== before ===
+fn bump() -> unit
+b0():
+  v0 = iconst 1
+  score_store "#a" "o", v0
+  ret
+
+fn main() -> int
+b0():
+  call f0()
+  v0 = iconst 2
+  ret v0
+=== after ===
+fn bump() -> unit
+b0():
+  v0 = iconst 1
+  score_store "#a" "o", v0
+  ret
+
+fn main() -> int
+b0():
+  jump b1()
+b1():
+  v1 = iconst 1
+  score_store "#a" "o", v1
+  jump b2()
+b2():
+  v0 = iconst 2
+  ret v0

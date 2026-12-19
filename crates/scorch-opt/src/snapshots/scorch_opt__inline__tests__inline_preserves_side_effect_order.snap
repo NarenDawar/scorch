@@ -1,0 +1,31 @@
+---
+source: crates/scorch-opt/src/inline.rs
+assertion_line: 395
+expression: "before_after(&before, &after)"
+---
+=== before ===
+fn first() -> unit
+b0():
+  raw "a"
+  ret
+
+fn main() -> unit
+b0():
+  call f0()
+  raw "b"
+  ret
+=== after ===
+fn first() -> unit
+b0():
+  raw "a"
+  ret
+
+fn main() -> unit
+b0():
+  jump b1()
+b1():
+  raw "a"
+  jump b2()
+b2():
+  raw "b"
+  ret
