@@ -10,3 +10,4 @@ scorch-syntax = { path = "../scorch-syntax" }
 
 [dev-dependencies]
 insta = "1"
+scorch-opt = { path = "../scorch-opt" }
