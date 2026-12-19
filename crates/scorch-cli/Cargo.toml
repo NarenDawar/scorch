@@ -1,0 +1,23 @@
+[package]
+name = "scorch-cli"
+version = "0.1.0"
+edition.workspace = true
+
+[lib]
+name = "scorch_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "scorch"
+path = "src/main.rs"
+
+[dependencies]
+scorch-syntax = { path = "../scorch-syntax" }
+scorch-sema = { path = "../scorch-sema" }
+scorch-ir = { path = "../scorch-ir" }
+scorch-codegen = { path = "../scorch-codegen" }
+scorch-sim = { path = "../scorch-sim" }
+clap = { version = "4", features = ["derive"] }
+
+[dev-dependencies]
+tempfile = "3"
