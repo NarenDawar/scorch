@@ -276,8 +276,27 @@ fn verify_function(m: &Module, f: &Function) -> Result<(), String> {
         for (i, inst) in block.insts.iter().enumerate() {
             let order = i + 1;
             match &inst.kind {
-                InstKind::Iconst(_) => {
-                    expect_result(f, inst, Ty::Int, "iconst")?;
+                InstKind::Iconst(n) => {
+                    let Some(r) = inst.result else {
+                        return Err(format!(
+                            "iconst must produce a result (function {})",
+                            f.name
+                        ));
+                    };
+                    let got = f.value_types[r.0 as usize];
+                    let ok = match got {
+                        Ty::Int => true,
+                        Ty::Bool => matches!(*n, 0 | 1),
+                        Ty::Unit => false,
+                    };
+                    if !ok {
+                        return Err(format!(
+                            "iconst result v{} has type {}, expected int or bool 0/1 (function {})",
+                            r.0,
+                            ty_name(got),
+                            f.name
+                        ));
+                    }
                 }
                 InstKind::Binary(_, a, bv) => {
                     expect_result(f, inst, Ty::Int, "binary")?;
@@ -741,6 +760,59 @@ mod tests {
         );
         let err = verify(&module(f)).unwrap_err();
         assert!(err.contains("dominate"), "{err}");
+    }
+
+    #[test]
+    fn verify_accepts_bool_iconst() {
+        let f = func(
+            "f",
+            Ty::Bool,
+            vec![Ty::Bool, Ty::Bool],
+            vec![
+                Block {
+                    params: vec![Value(0)],
+                    insts: vec![inst(Some(1), InstKind::Iconst(1))],
+                    term: Terminator::Branch {
+                        cond: Value(1),
+                        then: BlockCall {
+                            block: BlockId(1),
+                            args: vec![],
+                        },
+                        els: BlockCall {
+                            block: BlockId(2),
+                            args: vec![],
+                        },
+                    },
+                },
+                Block {
+                    params: vec![],
+                    insts: vec![],
+                    term: Terminator::Return(Some(Value(1))),
+                },
+                Block {
+                    params: vec![],
+                    insts: vec![],
+                    term: Terminator::Return(Some(Value(0))),
+                },
+            ],
+        );
+        assert_eq!(verify(&module(f)), Ok(()));
+    }
+
+    #[test]
+    fn verify_rejects_bool_iconst_2() {
+        let f = func(
+            "f",
+            Ty::Bool,
+            vec![Ty::Bool],
+            vec![Block {
+                params: vec![],
+                insts: vec![inst(Some(0), InstKind::Iconst(2))],
+                term: Terminator::Return(Some(Value(0))),
+            }],
+        );
+        let err = verify(&module(f)).unwrap_err();
+        assert!(err.contains("iconst") && err.contains("bool"), "{err}");
     }
 
     #[test]

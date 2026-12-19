@@ -187,9 +187,7 @@ impl<'a> Builder<'a> {
     }
 
     fn lower_bool_const(&mut self, b: bool, span: Span) -> Value {
-        let one = self.emit_iconst(1, span);
-        let op = if b { CmpOp::Eq } else { CmpOp::Ne };
-        self.emit_cmp(op, one, one, span)
+        self.emit_val(InstKind::Iconst(i32::from(b)), Ty::Bool, span)
     }
 
     fn lower_binop(&mut self, op: AstBinOp, lhs: Value, rhs: Value, span: Span) -> Value {
@@ -1052,6 +1050,25 @@ fn caller(x: int) -> int {
 }
 "#;
         insta::assert_snapshot!(print_named(src, "caller"));
+    }
+
+    #[test]
+    fn bool_literals() {
+        let src = r#"
+fn f(a: bool) -> bool {
+    let t = true;
+    if a {
+        return t;
+    }
+    return false;
+}
+"#;
+        let printed = print_named(src, "f");
+        assert!(printed.contains("iconst 1"), "{printed}");
+        assert!(printed.contains("iconst 0"), "{printed}");
+        assert!(!printed.contains("eq "), "{printed}");
+        assert!(!printed.contains("ne "), "{printed}");
+        insta::assert_snapshot!(printed);
     }
 
     #[test]
