@@ -1,0 +1,407 @@
+use std::collections::BTreeMap;
+
+use scorch_ir::ir::{
+    BinOp, BlockCall, BlockId, CmpOp, Function, Inst, InstKind, Module, Terminator,
+};
+use scorch_sema::FuncId;
+use scorch_syntax::span::{SourceMap, Span};
+
+use crate::names::Names;
+
+type Lowered = BTreeMap<String, Vec<String>>;
+
+pub fn lower_module(m: &Module, names: &Names, map: &SourceMap) -> Lowered {
+    let mut out = Lowered::new();
+    let obj = names.objective();
+    for (fi, func) in m.funcs.iter().enumerate() {
+        let f = FuncId(fi as u32);
+        let mut edge_next = 0u32;
+        for (bi, block) in func.blocks.iter().enumerate() {
+            let mut lines = Vec::new();
+            let mut last: Option<(String, u32)> = None;
+            if bi == 0 {
+                for (i, v) in block.params.iter().enumerate() {
+                    copy(&mut lines, &obj, &names.value(f, *v), &names.param(f, i));
+                }
+            }
+            for inst in &block.insts {
+                emit_comment(map, &mut last, inst.span, &mut lines);
+                lower_inst(inst, f, &obj, names, &mut lines);
+            }
+            if let Some(inst) = block.insts.last() {
+                emit_comment(map, &mut last, inst.span, &mut lines);
+            }
+            lower_term(
+                &block.term,
+                func,
+                f,
+                &obj,
+                names,
+                &mut out,
+                &mut edge_next,
+                &mut lines,
+            );
+            out.insert(names.block_fn(f, BlockId(bi as u32)), lines);
+        }
+    }
+    out
+}
+
+fn emit_comment(
+    map: &SourceMap,
+    last: &mut Option<(String, u32)>,
+    span: Span,
+    out: &mut Vec<String>,
+) {
+    let loc = map.line_of(span);
+    if last.as_ref() != Some(&loc) {
+        out.push(format!("# {}:{}", loc.0, loc.1));
+        *last = Some(loc);
+    }
+}
+
+fn copy(out: &mut Vec<String>, obj: &str, dest: &str, src: &str) {
+    out.push(format!(
+        "scoreboard players operation {dest} {obj} = {src} {obj}"
+    ));
+}
+
+fn lower_inst(inst: &Inst, f: FuncId, obj: &str, names: &Names, out: &mut Vec<String>) {
+    let res = inst.result.map(|v| names.value(f, v));
+    match &inst.kind {
+        InstKind::Iconst(n) => {
+            if let Some(v) = res {
+                out.push(format!("scoreboard players set {v} {obj} {n}"));
+            }
+        }
+        InstKind::Binary(op, a, b) => {
+            if let Some(v) = res {
+                let a = names.value(f, *a);
+                let b = names.value(f, *b);
+                copy(out, obj, &v, &a);
+                out.push(format!(
+                    "scoreboard players operation {v} {obj} {} {b} {obj}",
+                    bin_op(*op)
+                ));
+            }
+        }
+        InstKind::Neg(a) => {
+            if let Some(v) = res {
+                let a = names.value(f, *a);
+                out.push(format!("scoreboard players set {v} {obj} 0"));
+                out.push(format!(
+                    "scoreboard players operation {v} {obj} -= {a} {obj}"
+                ));
+            }
+        }
+        InstKind::Cmp(op, a, b) => {
+            if let Some(v) = res {
+                let a = names.value(f, *a);
+                let b = names.value(f, *b);
+                let cond = match op {
+                    CmpOp::Ne => format!("unless score {a} {obj} = {b} {obj}"),
+                    CmpOp::Eq => format!("if score {a} {obj} = {b} {obj}"),
+                    CmpOp::Lt => format!("if score {a} {obj} < {b} {obj}"),
+                    CmpOp::Le => format!("if score {a} {obj} <= {b} {obj}"),
+                    CmpOp::Gt => format!("if score {a} {obj} > {b} {obj}"),
+                    CmpOp::Ge => format!("if score {a} {obj} >= {b} {obj}"),
+                };
+                out.push(format!("execute store success score {v} {obj} {cond}"));
+            }
+        }
+        InstKind::Not(a) => {
+            if let Some(v) = res {
+                let a = names.value(f, *a);
+                out.push(format!(
+                    "execute store success score {v} {obj} if score {a} {obj} matches 0"
+                ));
+            }
+        }
+        InstKind::Call(callee, args) => {
+            for (i, arg) in args.iter().enumerate() {
+                let p = names.param(*callee, i);
+                let a = names.value(f, *arg);
+                copy(out, obj, &p, &a);
+            }
+            out.push(format!("function {}", names.block_fn(*callee, BlockId(0))));
+            if let Some(v) = res {
+                copy(out, obj, &v, &names.ret(*callee));
+            }
+        }
+        InstKind::ScoreLoad { holder, obj: target } => {
+            if let Some(v) = res {
+                out.push(format!(
+                    "scoreboard players operation {v} {obj} = {holder} {target}"
+                ));
+            }
+        }
+        InstKind::ScoreStore {
+            holder,
+            obj: target,
+            value,
+        } => {
+            let val = names.value(f, *value);
+            out.push(format!(
+                "scoreboard players operation {holder} {target} = {val} {obj}"
+            ));
+        }
+        InstKind::RawCmd(s) => out.push(s.clone()),
+        InstKind::RawTest(s) => {
+            if let Some(v) = res {
+                out.push(format!(
+                    "execute store success score {v} {obj} if {s}"
+                ));
+            }
+        }
+    }
+}
+
+fn bin_op(op: BinOp) -> &'static str {
+    match op {
+        BinOp::Add => "+=",
+        BinOp::Sub => "-=",
+        BinOp::Mul => "*=",
+        BinOp::Div => "/=",
+        BinOp::Rem => "%=",
+        BinOp::Min => "<",
+        BinOp::Max => ">",
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lower_term(
+    term: &Terminator,
+    func: &Function,
+    f: FuncId,
+    obj: &str,
+    names: &Names,
+    out_map: &mut Lowered,
+    edge_next: &mut u32,
+    out: &mut Vec<String>,
+) {
+    match term {
+        Terminator::Jump(call) => {
+            copy_block_args(func, f, obj, names, call, out);
+            out.push(format!("function {}", names.block_fn(f, call.block)));
+        }
+        Terminator::Branch { cond, then, els } => {
+            let then_name = edge_target(func, f, obj, names, then, out_map, edge_next);
+            let els_name = edge_target(func, f, obj, names, els, out_map, edge_next);
+            let c = names.value(f, *cond);
+            out.push(format!(
+                "execute if score {c} {obj} matches 1 run return run function {then_name}"
+            ));
+            out.push(format!("function {els_name}"));
+        }
+        Terminator::Return(Some(v)) => {
+            let v = names.value(f, *v);
+            copy(out, obj, &names.ret(f), &v);
+        }
+        Terminator::Return(None) | Terminator::Unreachable => {}
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn edge_target(
+    func: &Function,
+    f: FuncId,
+    obj: &str,
+    names: &Names,
+    call: &BlockCall,
+    out_map: &mut Lowered,
+    edge_next: &mut u32,
+) -> String {
+    if call.args.is_empty() {
+        return names.block_fn(f, call.block);
+    }
+    let name = names.edge_fn(f, *edge_next);
+    *edge_next += 1;
+    let mut lines = Vec::new();
+    copy_block_args(func, f, obj, names, call, &mut lines);
+    lines.push(format!("function {}", names.block_fn(f, call.block)));
+    out_map.insert(name.clone(), lines);
+    name
+}
+
+fn copy_block_args(
+    func: &Function,
+    f: FuncId,
+    obj: &str,
+    names: &Names,
+    call: &BlockCall,
+    out: &mut Vec<String>,
+) {
+    let target = &func.blocks[call.block.0 as usize];
+    let pairs: Vec<(String, String)> = call
+        .args
+        .iter()
+        .zip(target.params.iter())
+        .map(|(arg, param)| (names.value(f, *param), names.value(f, *arg)))
+        .collect();
+    emit_parallel_copy(f, obj, names, &pairs, out);
+}
+
+fn emit_parallel_copy(
+    f: FuncId,
+    obj: &str,
+    names: &Names,
+    pairs: &[(String, String)],
+    out: &mut Vec<String>,
+) {
+    let copies: Vec<&(String, String)> = pairs.iter().filter(|(d, s)| d != s).collect();
+    let mut temps: Vec<Option<u32>> = Vec::with_capacity(copies.len());
+    let mut next_temp = 0u32;
+    for (i, (_, src)) in copies.iter().enumerate() {
+        let conflict = copies[..i].iter().any(|(dest, _)| dest == src);
+        if conflict {
+            temps.push(Some(next_temp));
+            next_temp += 1;
+        } else {
+            temps.push(None);
+        }
+    }
+    if next_temp > 0 {
+        for (i, pair) in copies.iter().enumerate() {
+            if let Some(k) = temps[i] {
+                copy(out, obj, &names.temp(f, k), &pair.1);
+            }
+        }
+    }
+    for (i, pair) in copies.iter().enumerate() {
+        match temps[i] {
+            Some(k) => copy(out, obj, &pair.0, &names.temp(f, k)),
+            None => copy(out, obj, &pair.0, &pair.1),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use scorch_syntax::lexer;
+    use scorch_syntax::parser;
+    use scorch_syntax::span::SourceMap;
+
+    const NS: &str = "d";
+
+    fn compile(src: &str) -> BTreeMap<String, Vec<String>> {
+        let mut map = SourceMap::default();
+        let file = map.add(PathBuf::from("main.sco"), src.to_string());
+        let tokens = lexer::lex(file, src).expect("lex");
+        let mut next_id = 0u32;
+        let ast = parser::parse_file(file, &tokens, &mut next_id).expect("parse");
+        let files = vec![ast];
+        let sema = scorch_sema::analyze(&files).expect("sema");
+        let module = scorch_ir::build::build_module(&files, &sema);
+        assert_eq!(scorch_ir::verify::verify(&module), Ok(()));
+        let names = Names::new(NS, &module);
+        lower_module(&module, &names, &map)
+    }
+
+    fn render(out: &BTreeMap<String, Vec<String>>) -> String {
+        let mut text = String::new();
+        for (key, lines) in out {
+            text.push_str(key);
+            text.push('\n');
+            for line in lines {
+                text.push_str("  ");
+                text.push_str(line);
+                text.push('\n');
+            }
+        }
+        text
+    }
+
+    fn comments(out: &BTreeMap<String, Vec<String>>) -> Vec<String> {
+        out.values()
+            .flatten()
+            .filter(|line| line.starts_with('#'))
+            .cloned()
+            .collect()
+    }
+
+    #[test]
+    fn lowers_sum_squares() {
+        let src = r#"
+fn sum_squares(n: int) -> int {
+    var total = 0;
+    for i in 0..n { total += i * i; }
+    return total;
+}
+"#;
+        let out = compile(src);
+        insta::assert_snapshot!(render(&out));
+    }
+
+    #[test]
+    fn edge_function_for_branch_args() {
+        let src = r#"
+fn both(a: bool, b: bool) -> bool {
+    return a && b;
+}
+"#;
+        let out = compile(src);
+        insta::assert_snapshot!(render(&out));
+    }
+
+    #[test]
+    fn parallel_copy_swap() {
+        let src = r#"
+fn swap(n: int) -> int {
+    var a = 0;
+    var b = 1;
+    var i = 0;
+    while i < n {
+        let t = a;
+        a = b;
+        b = t;
+        i += 1;
+    }
+    return a;
+}
+"#;
+        let out = compile(src);
+        insta::assert_snapshot!(render(&out));
+    }
+
+    #[test]
+    fn exported_names() {
+        let src = r#"
+export fn main() -> int {
+    return 42;
+}
+"#;
+        let out = compile(src);
+        assert!(out.contains_key("d:main"));
+        assert!(!out.contains_key("d:__/f0/b0"));
+        let ret_lines: Vec<&String> = out["d:main"]
+            .iter()
+            .filter(|line| line.contains("$main.ret"))
+            .collect();
+        assert_eq!(ret_lines.len(), 1);
+        assert!(!out["d:main"].iter().any(|line| line.contains("$f0.ret")));
+    }
+
+    #[test]
+    fn line_comments() {
+        let src = r#"
+fn f(a: int) -> int {
+    let x = a + 1;
+    let y = x * 2; let z = y - 3;
+    let w = z + 1;
+    return w;
+}
+"#;
+        let out = compile(src);
+        insta::assert_snapshot!(render(&out));
+        assert_eq!(
+            comments(&out),
+            vec![
+                "# main.sco:3".to_string(),
+                "# main.sco:4".to_string(),
+                "# main.sco:5".to_string(),
+            ]
+        );
+    }
+}

@@ -1,0 +1,13 @@
+---
+source: crates/scorch-ir/src/build.rs
+assertion_line: 1054
+expression: "print_named(src, \"caller\")"
+---
+fn caller(v0: int) -> int
+b0(v0: int):
+  v1 = iconst 3
+  v2 = call f0(v0, v1)
+  v3 = iconst 4
+  v4 = call f0(v3, v0)
+  v5 = add v2, v4
+  ret v5

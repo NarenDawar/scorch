@@ -1,0 +1,36 @@
+---
+source: crates/scorch-codegen/src/lower.rs
+assertion_line: 334
+expression: render(&out)
+---
+d:__/f0/b0
+  scoreboard players operation $f0.v0 __d = $f0.p0 __d
+  # main.sco:3
+  scoreboard players set $f0.v1 __d 0
+  # main.sco:4
+  scoreboard players set $f0.v2 __d 0
+  scoreboard players operation $f0.v3 __d = $f0.v2 __d
+  scoreboard players operation $f0.v13 __d = $f0.v1 __d
+  function d:__/f0/b1
+d:__/f0/b1
+  # main.sco:4
+  execute store success score $f0.v4 __d if score $f0.v3 __d < $f0.v0 __d
+  execute if score $f0.v4 __d matches 1 run return run function d:__/f0/b2
+  function d:__/f0/b3
+d:__/f0/b2
+  # main.sco:4
+  scoreboard players operation $f0.v7 __d = $f0.v3 __d
+  scoreboard players operation $f0.v7 __d *= $f0.v3 __d
+  scoreboard players operation $f0.v8 __d = $f0.v13 __d
+  scoreboard players operation $f0.v8 __d += $f0.v7 __d
+  function d:__/f0/b4
+d:__/f0/b3
+  scoreboard players operation $f0.ret __d = $f0.v13 __d
+d:__/f0/b4
+  # main.sco:4
+  scoreboard players set $f0.v10 __d 1
+  scoreboard players operation $f0.v11 __d = $f0.v3 __d
+  scoreboard players operation $f0.v11 __d += $f0.v10 __d
+  scoreboard players operation $f0.v3 __d = $f0.v11 __d
+  scoreboard players operation $f0.v13 __d = $f0.v8 __d
+  function d:__/f0/b1

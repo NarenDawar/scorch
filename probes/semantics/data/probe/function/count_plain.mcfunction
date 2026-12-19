@@ -1,0 +1,15 @@
+scoreboard players add q7_plain probe 1
+scoreboard players add q7_plain probe 1
+scoreboard players add q7_plain probe 1
+scoreboard players add q7_plain probe 1
+scoreboard players add q7_plain probe 1
+scoreboard players add q7_plain probe 1
+scoreboard players add q7_plain probe 1
+scoreboard players add q7_plain probe 1
+scoreboard players add q7_plain probe 1
+scoreboard players add q7_plain probe 1
+scoreboard players add q7_plain probe 1
+scoreboard players add q7_plain probe 1
+scoreboard players add q7_plain probe 1
+scoreboard players add q7_plain probe 1
+scoreboard players add q7_plain probe 1

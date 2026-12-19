@@ -1,0 +1,13 @@
+---
+source: crates/scorch-ir/src/build.rs
+assertion_line: 930
+expression: "print_named(src, \"f\")"
+---
+fn f(v0: int, v1: int) -> int
+b0(v0: int, v1: int):
+  v2 = iconst 2
+  v3 = mul v1, v2
+  v4 = add v0, v3
+  v5 = iconst 1
+  v6 = sub v4, v5
+  ret v6

@@ -1,0 +1,17 @@
+---
+source: crates/scorch-ir/src/print.rs
+assertion_line: 275
+expression: print_function(&f)
+---
+fn kinds() -> int
+b0():
+  v0 = iconst -5
+  v1 = rem v0, v0
+  v2 = ge v1, v0
+  v3 = not v2
+  v4 = neg v1
+  score_store "#r" "test", v4
+  v5 = score_load "#r" "test"
+  raw "say hi"
+  v9 = raw_test "entity @p"
+  ret v5

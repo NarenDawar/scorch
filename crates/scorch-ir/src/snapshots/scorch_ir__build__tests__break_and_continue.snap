@@ -1,0 +1,34 @@
+---
+source: crates/scorch-ir/src/build.rs
+assertion_line: 1010
+expression: "print_named(src, \"break_continue\")"
+---
+fn break_continue(v0: int) -> int
+b0(v0: int):
+  v1 = iconst 0
+  jump b1(v1)
+b1(v2: int):
+  v4 = lt v2, v0
+  br v4, b2(), b3(v2)
+b2():
+  v6 = iconst 1
+  v7 = add v2, v6
+  v8 = iconst 2
+  v9 = eq v7, v8
+  br v9, b4(), b5()
+b3(v13: int):
+  ret v13
+b4():
+  jump b1(v7)
+b5():
+  jump b6()
+b6():
+  v11 = iconst 5
+  v12 = eq v7, v11
+  br v12, b7(), b8()
+b7():
+  jump b3(v7)
+b8():
+  jump b9()
+b9():
+  jump b1(v7)

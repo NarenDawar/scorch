@@ -1,0 +1,10 @@
+[package]
+name = "scorch-syntax"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+ariadne = "0.4"
+
+[dev-dependencies]
+insta = "1"

@@ -1,0 +1,12 @@
+---
+source: crates/scorch-ir/src/build.rs
+assertion_line: 1020
+expression: "print_named(src, \"both\")"
+---
+fn both(v0: bool, v1: bool) -> bool
+b0(v0: bool, v1: bool):
+  br v0, b1(), b2(v0)
+b1():
+  jump b2(v1)
+b2(v2: bool):
+  ret v2

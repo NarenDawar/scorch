@@ -1,0 +1,584 @@
+---
+source: crates/scorch-syntax/src/parser.rs
+expression: file
+---
+File {
+    items: [
+        Const(
+            ConstDecl {
+                name: Ident {
+                    name: "LIMIT",
+                    span: Span {
+                        file: FileId(
+                            0,
+                        ),
+                        start: 53,
+                        end: 58,
+                    },
+                },
+                ty: Int,
+                value: Expr {
+                    id: ExprId(
+                        0,
+                    ),
+                    kind: Int(
+                        10,
+                    ),
+                    span: Span {
+                        file: FileId(
+                            0,
+                        ),
+                        start: 66,
+                        end: 68,
+                    },
+                },
+                span: Span {
+                    file: FileId(
+                        0,
+                    ),
+                    start: 47,
+                    end: 69,
+                },
+            },
+        ),
+        Fn(
+            FnDecl {
+                name: Ident {
+                    name: "init",
+                    span: Span {
+                        file: FileId(
+                            0,
+                        ),
+                        start: 82,
+                        end: 86,
+                    },
+                },
+                export: false,
+                attrs: [
+                    Ident {
+                        name: "load",
+                        span: Span {
+                            file: FileId(
+                                0,
+                            ),
+                            start: 73,
+                            end: 77,
+                        },
+                    },
+                ],
+                params: [],
+                ret: None,
+                body: Block {
+                    stmts: [
+                        Run {
+                            lit: StrLit {
+                                value: "say scorch loaded",
+                                span: Span {
+                                    file: FileId(
+                                        0,
+                                    ),
+                                    start: 95,
+                                    end: 114,
+                                },
+                            },
+                            span: Span {
+                                file: FileId(
+                                    0,
+                                ),
+                                start: 91,
+                                end: 115,
+                            },
+                        },
+                    ],
+                    span: Span {
+                        file: FileId(
+                            0,
+                        ),
+                        start: 89,
+                        end: 117,
+                    },
+                },
+                span: Span {
+                    file: FileId(
+                        0,
+                    ),
+                    start: 71,
+                    end: 117,
+                },
+            },
+        ),
+        Fn(
+            FnDecl {
+                name: Ident {
+                    name: "tick",
+                    span: Span {
+                        file: FileId(
+                            0,
+                        ),
+                        start: 130,
+                        end: 134,
+                    },
+                },
+                export: false,
+                attrs: [
+                    Ident {
+                        name: "tick",
+                        span: Span {
+                            file: FileId(
+                                0,
+                            ),
+                            start: 121,
+                            end: 125,
+                        },
+                    },
+                ],
+                params: [],
+                ret: None,
+                body: Block {
+                    stmts: [
+                        If {
+                            cond: Expr {
+                                id: ExprId(
+                                    1,
+                                ),
+                                kind: Test(
+                                    StrLit {
+                                        value: "entity @a[tag=start]",
+                                        span: Span {
+                                            file: FileId(
+                                                0,
+                                            ),
+                                            start: 151,
+                                            end: 173,
+                                        },
+                                    },
+                                ),
+                                span: Span {
+                                    file: FileId(
+                                        0,
+                                    ),
+                                    start: 146,
+                                    end: 174,
+                                },
+                            },
+                            then: Block {
+                                stmts: [
+                                    Assign {
+                                        target: Score {
+                                            holder: StrLit {
+                                                value: "#result",
+                                                span: Span {
+                                                    file: FileId(
+                                                        0,
+                                                    ),
+                                                    start: 191,
+                                                    end: 200,
+                                                },
+                                            },
+                                            obj: StrLit {
+                                                value: "game",
+                                                span: Span {
+                                                    file: FileId(
+                                                        0,
+                                                    ),
+                                                    start: 202,
+                                                    end: 208,
+                                                },
+                                            },
+                                        },
+                                        op: None,
+                                        value: Expr {
+                                            id: ExprId(
+                                                4,
+                                            ),
+                                            kind: Call(
+                                                Ident {
+                                                    name: "sum_squares",
+                                                    span: Span {
+                                                        file: FileId(
+                                                            0,
+                                                        ),
+                                                        start: 212,
+                                                        end: 223,
+                                                    },
+                                                },
+                                                [
+                                                    Expr {
+                                                        id: ExprId(
+                                                            3,
+                                                        ),
+                                                        kind: Var(
+                                                            Ident {
+                                                                name: "LIMIT",
+                                                                span: Span {
+                                                                    file: FileId(
+                                                                        0,
+                                                                    ),
+                                                                    start: 224,
+                                                                    end: 229,
+                                                                },
+                                                            },
+                                                        ),
+                                                        span: Span {
+                                                            file: FileId(
+                                                                0,
+                                                            ),
+                                                            start: 224,
+                                                            end: 229,
+                                                        },
+                                                    },
+                                                ],
+                                            ),
+                                            span: Span {
+                                                file: FileId(
+                                                    0,
+                                                ),
+                                                start: 212,
+                                                end: 230,
+                                            },
+                                        },
+                                        span: Span {
+                                            file: FileId(
+                                                0,
+                                            ),
+                                            start: 185,
+                                            end: 231,
+                                        },
+                                    },
+                                    Run {
+                                        lit: StrLit {
+                                            value: "tag @a remove start",
+                                            span: Span {
+                                                file: FileId(
+                                                    0,
+                                                ),
+                                                start: 244,
+                                                end: 265,
+                                            },
+                                        },
+                                        span: Span {
+                                            file: FileId(
+                                                0,
+                                            ),
+                                            start: 240,
+                                            end: 266,
+                                        },
+                                    },
+                                ],
+                                span: Span {
+                                    file: FileId(
+                                        0,
+                                    ),
+                                    start: 175,
+                                    end: 272,
+                                },
+                            },
+                            els: None,
+                            span: Span {
+                                file: FileId(
+                                    0,
+                                ),
+                                start: 143,
+                                end: 272,
+                            },
+                        },
+                    ],
+                    span: Span {
+                        file: FileId(
+                            0,
+                        ),
+                        start: 137,
+                        end: 274,
+                    },
+                },
+                span: Span {
+                    file: FileId(
+                        0,
+                    ),
+                    start: 119,
+                    end: 274,
+                },
+            },
+        ),
+        Fn(
+            FnDecl {
+                name: Ident {
+                    name: "sum_squares",
+                    span: Span {
+                        file: FileId(
+                            0,
+                        ),
+                        start: 286,
+                        end: 297,
+                    },
+                },
+                export: true,
+                attrs: [],
+                params: [
+                    (
+                        Ident {
+                            name: "n",
+                            span: Span {
+                                file: FileId(
+                                    0,
+                                ),
+                                start: 298,
+                                end: 299,
+                            },
+                        },
+                        Int,
+                    ),
+                ],
+                ret: Some(
+                    Int,
+                ),
+                body: Block {
+                    stmts: [
+                        Let {
+                            name: Ident {
+                                name: "total",
+                                span: Span {
+                                    file: FileId(
+                                        0,
+                                    ),
+                                    start: 323,
+                                    end: 328,
+                                },
+                            },
+                            mutable: true,
+                            ty: None,
+                            init: Expr {
+                                id: ExprId(
+                                    5,
+                                ),
+                                kind: Int(
+                                    0,
+                                ),
+                                span: Span {
+                                    file: FileId(
+                                        0,
+                                    ),
+                                    start: 331,
+                                    end: 332,
+                                },
+                            },
+                            span: Span {
+                                file: FileId(
+                                    0,
+                                ),
+                                start: 319,
+                                end: 333,
+                            },
+                        },
+                        For {
+                            var: Ident {
+                                name: "i",
+                                span: Span {
+                                    file: FileId(
+                                        0,
+                                    ),
+                                    start: 342,
+                                    end: 343,
+                                },
+                            },
+                            from: Expr {
+                                id: ExprId(
+                                    6,
+                                ),
+                                kind: Int(
+                                    0,
+                                ),
+                                span: Span {
+                                    file: FileId(
+                                        0,
+                                    ),
+                                    start: 347,
+                                    end: 348,
+                                },
+                            },
+                            to: Expr {
+                                id: ExprId(
+                                    7,
+                                ),
+                                kind: Var(
+                                    Ident {
+                                        name: "n",
+                                        span: Span {
+                                            file: FileId(
+                                                0,
+                                            ),
+                                            start: 350,
+                                            end: 351,
+                                        },
+                                    },
+                                ),
+                                span: Span {
+                                    file: FileId(
+                                        0,
+                                    ),
+                                    start: 350,
+                                    end: 351,
+                                },
+                            },
+                            inclusive: false,
+                            body: Block {
+                                stmts: [
+                                    Assign {
+                                        target: Var(
+                                            Ident {
+                                                name: "total",
+                                                span: Span {
+                                                    file: FileId(
+                                                        0,
+                                                    ),
+                                                    start: 354,
+                                                    end: 359,
+                                                },
+                                            },
+                                        ),
+                                        op: Some(
+                                            Add,
+                                        ),
+                                        value: Expr {
+                                            id: ExprId(
+                                                11,
+                                            ),
+                                            kind: Binary(
+                                                Mul,
+                                                Expr {
+                                                    id: ExprId(
+                                                        9,
+                                                    ),
+                                                    kind: Var(
+                                                        Ident {
+                                                            name: "i",
+                                                            span: Span {
+                                                                file: FileId(
+                                                                    0,
+                                                                ),
+                                                                start: 363,
+                                                                end: 364,
+                                                            },
+                                                        },
+                                                    ),
+                                                    span: Span {
+                                                        file: FileId(
+                                                            0,
+                                                        ),
+                                                        start: 363,
+                                                        end: 364,
+                                                    },
+                                                },
+                                                Expr {
+                                                    id: ExprId(
+                                                        10,
+                                                    ),
+                                                    kind: Var(
+                                                        Ident {
+                                                            name: "i",
+                                                            span: Span {
+                                                                file: FileId(
+                                                                    0,
+                                                                ),
+                                                                start: 367,
+                                                                end: 368,
+                                                            },
+                                                        },
+                                                    ),
+                                                    span: Span {
+                                                        file: FileId(
+                                                            0,
+                                                        ),
+                                                        start: 367,
+                                                        end: 368,
+                                                    },
+                                                },
+                                            ),
+                                            span: Span {
+                                                file: FileId(
+                                                    0,
+                                                ),
+                                                start: 363,
+                                                end: 368,
+                                            },
+                                        },
+                                        span: Span {
+                                            file: FileId(
+                                                0,
+                                            ),
+                                            start: 354,
+                                            end: 369,
+                                        },
+                                    },
+                                ],
+                                span: Span {
+                                    file: FileId(
+                                        0,
+                                    ),
+                                    start: 352,
+                                    end: 371,
+                                },
+                            },
+                            span: Span {
+                                file: FileId(
+                                    0,
+                                ),
+                                start: 338,
+                                end: 371,
+                            },
+                        },
+                        Return {
+                            value: Some(
+                                Expr {
+                                    id: ExprId(
+                                        12,
+                                    ),
+                                    kind: Var(
+                                        Ident {
+                                            name: "total",
+                                            span: Span {
+                                                file: FileId(
+                                                    0,
+                                                ),
+                                                start: 383,
+                                                end: 388,
+                                            },
+                                        },
+                                    ),
+                                    span: Span {
+                                        file: FileId(
+                                            0,
+                                        ),
+                                        start: 383,
+                                        end: 388,
+                                    },
+                                },
+                            ),
+                            span: Span {
+                                file: FileId(
+                                    0,
+                                ),
+                                start: 376,
+                                end: 389,
+                            },
+                        },
+                    ],
+                    span: Span {
+                        file: FileId(
+                            0,
+                        ),
+                        start: 313,
+                        end: 391,
+                    },
+                },
+                span: Span {
+                    file: FileId(
+                        0,
+                    ),
+                    start: 276,
+                    end: 391,
+                },
+            },
+        ),
+    ],
+}

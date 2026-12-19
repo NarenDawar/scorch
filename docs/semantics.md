@@ -1,0 +1,19 @@
+# Measured command semantics (Minecraft Java 26.4.1)
+
+Measured 2026-12-18 on a vanilla 26.4.1 server with `cargo run -p scorch-mc -- probe` (probe pack: `probes/semantics`). Scorch's language semantics and the simulator follow these rows. Any change to this file needs a probe that shows it.
+
+| # | Question | Measured | What Scorch does |
+|---|---|---|---|
+| Q1 | Rounding of `/=` and `%=` | `-7/2 = -4`, `7/-2 = -4`, `-7%2 = 1`, `7%-2 = -1`: **floor division and floor modulo** (Java `floorDiv`/`floorMod`) | `/` and `%` are floor division and floor modulo. Const folding and the simulator implement floor semantics explicitly. Do not use `div_euclid`/`rem_euclid`: they differ for negative divisors (`7 % -2` is `-1` here, but `rem_euclid` gives `1`). |
+| Q2 | Divide or modulo by zero | Target **unchanged** (7 stays 7), and the command **fails** (`store success` = 0) | `x / 0 == x`, `x % 0 == x`. The simulator leaves the target unchanged and reports failure. |
+| Q3 | `scoreboard players add <h> <o> -1` | **Rejected at load**: the whole function fails to parse (`Unknown function`) | Codegen never emits a negative `add`/`remove` amount; pick `add` or `remove` by sign. The simulator's parser rejects negative amounts as a parse error. |
+| Q4 | Overflow | `2147483647 + 1 = -2147483648`; `65536 * 65536 = 0`; `-2147483648 * -1 = -2147483648`: **32-bit wrapping** | `int` wraps (`wrapping_*`). |
+| Q5 | `execute store` values | `store success ... if entity` = 0 with no match, 1 with 3 matches; `store result ... if entity` = **the match count** (0 or 3); `store result/success ... if score a < b` = 1 when true, 0 when false | Booleans are materialized with `store success`, never `store result`, so raw conditions give 0/1. |
+| Q6 | Maximum `function` nesting depth | Self-recursion ran **5,000,000** levels (10,000,000 commands at 2 per level) for both plain `function` and `return run function`, stopped only by the raised chain limit | **There is no separate depth limit**: the chain limit is the only bound. The simulator has no depth limit (`depth_limit: None`). Loops may recurse once per iteration. |
+| Q7 | What counts toward the chain limit | With the limit at 10, these counters reached: 15 plain lines → **9**; 15 `execute if … run <cmd>` lines → **4**; 15 `function f` lines (f = 1 line) → **4**; 15 lines with a comment before each → **9** | The function invoked from outside counts **1**. A plain command counts **1**. `execute … run C` counts **1 + cost(C)**. `function f` counts **1** plus f's body. Comments and blank lines count **0**. `return run C` counts **cost(C)** only (from Q6: `add` plus `return run function` cost 2 per level, same as plain `function`). An `execute` whose condition fails counts 1, with its `run` part never run. Unknown: whether each extra `if` in a chain counts. Assume not, and probe it in milestone 2. |
+| Q8 | Does `return run function X` stop the caller? | **Yes**: the line after it did not run; X did run | Branch lowering may rely on `execute if … run return run function T` exiting the block function. |
+| Q9 | Accepted `pack.mcmeta` shapes | All three loaded and were auto-enabled on `reload`: `pack_format: 129`; `min_format: 129, max_format: 129`; `min_format: [129,0], max_format: [129,0]` | Emit `{"pack":{"description":"Built by Scorch","min_format":129,"max_format":129}}`. |
+| Q10 | Chain-limit gamerule name | `max_command_sequence_length` (old camelCase names are rejected). The fork limit is `max_command_forks`. | Docs and tests use the new names. |
+| Q11 | Reading an unset holder | `x += unset` leaves x unchanged and succeeds; `x = unset` sets x to **0** and succeeds: **unset reads as 0** | The simulator treats unset holders as 0 when read as an operation source. |
+
+Raw reply worth knowing: running a function over RCON whose last executed command is a `return` prints `Function <name> returned <n>`.

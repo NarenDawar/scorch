@@ -1,0 +1,12 @@
+[package]
+name = "scorch-codegen"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+scorch-ir = { path = "../scorch-ir" }
+scorch-sema = { path = "../scorch-sema" }
+scorch-syntax = { path = "../scorch-syntax" }
+
+[dev-dependencies]
+insta = "1"
