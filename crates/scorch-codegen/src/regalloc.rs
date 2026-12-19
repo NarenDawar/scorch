@@ -20,6 +20,9 @@ pub fn fuses_into_branch(f: &Function, b: BlockId, inst_index: usize) -> bool {
     let Some(inst) = block.insts.get(inst_index) else {
         return false;
     };
+    if inst_index + 1 != block.insts.len() {
+        return false;
+    }
     if !matches!(
         inst.kind,
         InstKind::Cmp(..) | InstKind::Not(_) | InstKind::RawTest(_)
@@ -71,7 +74,9 @@ pub fn is_immediate_only(f: &Function, v: Value) -> bool {
     for (bi, block) in f.blocks.iter().enumerate() {
         for (ii, inst) in block.insts.iter().enumerate() {
             let ok = match &inst.kind {
-                InstKind::Binary(op, a, _) => *a != v || is_commutative(*op),
+                InstKind::Binary(op, a, b) => {
+                    *a != v || (is_commutative(*op) && !is_iconst(f, *b))
+                }
                 InstKind::Cmp(_, a, b) => {
                     let uses_v = *a == v || *b == v;
                     if !uses_v {
@@ -205,6 +210,15 @@ pub fn allocate(f: &Function, live: &Liveness) -> Alloc {
                 if v != r {
                     add_interference(&mut interferes, &candidate, r, v);
                 }
+            }
+            match &inst.kind {
+                InstKind::Binary(_, _, b) if !is_immediate_only(f, *b) => {
+                    add_interference(&mut interferes, &candidate, r, *b);
+                }
+                InstKind::Neg(a) => {
+                    add_interference(&mut interferes, &candidate, r, *a);
+                }
+                _ => {}
             }
         }
         for (i, &p) in block.params.iter().enumerate() {
@@ -344,6 +358,39 @@ pub fn check_alloc(
                 point.insert(r);
             }
             check_point(&point, format!("b{bi} after inst {ii}"))?;
+            if let Some(r) = inst.result {
+                match &inst.kind {
+                    InstKind::Binary(_, _, b) if !is_immediate_only(f, *b) => {
+                        if reg(r) == reg(*b) {
+                            return Err(format!(
+                                "{}: result v{} and rhs v{} share register after b{bi} inst {ii}",
+                                f.name, r.0, b.0
+                            ));
+                        }
+                    }
+                    InstKind::Neg(a) => {
+                        if reg(r) == reg(*a) {
+                            return Err(format!(
+                                "{}: result v{} and operand v{} share register after b{bi} inst {ii}",
+                                f.name, r.0, a.0
+                            ));
+                        }
+                    }
+                    _ => {}
+                }
+                if reg(r).is_none()
+                    && matches!(
+                        &inst.kind,
+                        InstKind::Cmp(..) | InstKind::Not(_) | InstKind::RawTest(_)
+                    )
+                    && !fuses_into_branch(f, bid, ii)
+                {
+                    return Err(format!(
+                        "{}: v{} has no register but does not fuse into branch at b{bi} inst {ii}",
+                        f.name, r.0
+                    ));
+                }
+            }
         }
     }
     Ok(())
@@ -638,5 +685,125 @@ fn fib(n: int) -> int {
         let (b, i) = find_inst(&f, |k| matches!(k, InstKind::Cmp(..)));
         assert!(!fuses_into_branch(&f, b, i));
         assert!(!fuses_into_branch(&f, b, usize::MAX));
+    }
+
+    #[test]
+    fn no_fusion_when_not_last() {
+        let f = first(
+            r##"fn f(a: int, b: int) -> int {
+                let c = a < b;
+                let s = score("#a", "o");
+                if c { return s; }
+                return 0;
+            }"##,
+        );
+        let (b, i) = find_inst(&f, |k| matches!(k, InstKind::Cmp(..)));
+        let block = &f.blocks[b.0 as usize];
+        assert!(i + 1 < block.insts.len(), "expected instructions after cmp");
+        assert!(!fuses_into_branch(&f, b, i));
+    }
+
+    #[test]
+    fn binary_two_consts_left_needs_reg() {
+        let f = first("fn f() -> int { return 2 + 3; }");
+        let c2 = iconst(&f, 2);
+        let c3 = iconst(&f, 3);
+        assert!(!is_immediate_only(&f, c2));
+        assert!(is_immediate_only(&f, c3));
+    }
+
+    #[test]
+    fn binary_same_const_twice() {
+        let f = first("fn f() -> int { let c = 4; return c + c; }");
+        let c = iconst(&f, 4);
+        assert!(!is_immediate_only(&f, c));
+    }
+
+    #[test]
+    fn result_does_not_share_with_dying_rhs() {
+        let f = first("fn f(b: int, a: int) -> int { return a - b; }");
+        let (bi, ii) = find_inst(&f, |k| matches!(k, InstKind::Binary(BinOp::Sub, _, _)));
+        let inst = &f.blocks[bi.0 as usize].insts[ii];
+        let InstKind::Binary(BinOp::Sub, _a, b) = &inst.kind else {
+            unreachable!()
+        };
+        let r = inst.result.expect("result");
+        let live = Liveness::compute(&f);
+        let alloc = allocate(&f, &live);
+        assert_ne!(
+            alloc.reg_of[r.0 as usize],
+            alloc.reg_of[b.0 as usize]
+        );
+    }
+
+    #[test]
+    fn neg_result_not_shared_with_operand() {
+        let f = first("fn f(a: int) -> int { return -a; }");
+        let (bi, ii) = find_inst(&f, |k| matches!(k, InstKind::Neg(_)));
+        let inst = &f.blocks[bi.0 as usize].insts[ii];
+        let InstKind::Neg(a) = &inst.kind else {
+            unreachable!()
+        };
+        let r = inst.result.expect("result");
+        let live = Liveness::compute(&f);
+        let alloc = allocate(&f, &live);
+        assert_ne!(
+            alloc.reg_of[r.0 as usize],
+            alloc.reg_of[a.0 as usize]
+        );
+    }
+
+    #[test]
+    fn check_alloc_rejects_two_address_hazard() {
+        let f = first("fn f(a: int, b: int) -> int { return a - b; }");
+        let (bi, ii) = find_inst(&f, |k| matches!(k, InstKind::Binary(BinOp::Sub, _, _)));
+        let inst = &f.blocks[bi.0 as usize].insts[ii];
+        let InstKind::Binary(BinOp::Sub, a, b) = &inst.kind else {
+            unreachable!()
+        };
+        let r = inst.result.expect("result");
+        let live = Liveness::compute(&f);
+        let mut alloc = Alloc {
+            reg_of: vec![None; f.value_types.len()],
+            count: 2,
+        };
+        alloc.reg_of[a.0 as usize] = Some(0);
+        alloc.reg_of[b.0 as usize] = Some(1);
+        alloc.reg_of[r.0 as usize] = Some(1);
+        assert!(check_alloc(&f, &live, &alloc).is_err());
+
+        let f = first("fn f(a: int) -> int { return -a; }");
+        let (bi, ii) = find_inst(&f, |k| matches!(k, InstKind::Neg(_)));
+        let inst = &f.blocks[bi.0 as usize].insts[ii];
+        let InstKind::Neg(a) = &inst.kind else {
+            unreachable!()
+        };
+        let r = inst.result.expect("result");
+        let live = Liveness::compute(&f);
+        let mut alloc = Alloc {
+            reg_of: vec![None; f.value_types.len()],
+            count: 1,
+        };
+        alloc.reg_of[a.0 as usize] = Some(0);
+        alloc.reg_of[r.0 as usize] = Some(0);
+        assert!(check_alloc(&f, &live, &alloc).is_err());
+    }
+
+    #[test]
+    fn check_alloc_rejects_unfused_without_register() {
+        let f = first(
+            r##"fn f(a: int, b: int) -> int {
+                let c = a < b;
+                let s = score("#a", "o");
+                if c { return s; }
+                return 0;
+            }"##,
+        );
+        let (bi, ii) = find_inst(&f, |k| matches!(k, InstKind::Cmp(..)));
+        let r = f.blocks[bi.0 as usize].insts[ii].result.expect("result");
+        let live = Liveness::compute(&f);
+        let mut alloc = allocate(&f, &live);
+        alloc.reg_of[r.0 as usize] = None;
+        assert!(check_alloc(&f, &live, &alloc).is_err());
     }
 }
