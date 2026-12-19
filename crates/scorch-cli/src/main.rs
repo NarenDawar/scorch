@@ -25,6 +25,8 @@ enum Command {
     Run(RunArgs),
     /// Show source, IR passes, and emitted files for one function
     Explain(ExplainArgs),
+    /// Run the benchmark suite
+    Bench(BenchArgs),
 }
 
 #[derive(Args)]
@@ -63,6 +65,16 @@ struct RunArgs {
 }
 
 #[derive(Args)]
+struct BenchArgs {
+    /// Benchmarks directory
+    #[arg(default_value = "bench")]
+    dir: PathBuf,
+    /// Reserved comparison mode
+    #[arg(long)]
+    compare: bool,
+}
+
+#[derive(Args)]
 struct ExplainArgs {
     /// Source directory
     src: PathBuf,
@@ -98,6 +110,7 @@ fn run_cli() -> ExitCode {
         Command::Build(args) => cmd_build(args),
         Command::Run(args) => cmd_run(args),
         Command::Explain(args) => cmd_explain(args),
+        Command::Bench(args) => cmd_bench(args),
     }
 }
 
@@ -215,6 +228,38 @@ fn cmd_explain(args: ExplainArgs) -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+fn cmd_bench(args: BenchArgs) -> ExitCode {
+    let _ = args.compare;
+    let rows = match scorch_cli::bench::run_bench(&args.dir) {
+        Ok(rows) => rows,
+        Err(msg) => {
+            eprintln!("{msg}");
+            return ExitCode::from(1);
+        }
+    };
+    println!("name | ref | O0 | O2 | O2/ref | ref files/lines | O2 files/lines");
+    for row in &rows {
+        let ratio = if row.ref_cmds == 0 {
+            "inf".to_string()
+        } else {
+            format!("{:.2}", row.o2 as f64 / row.ref_cmds as f64)
+        };
+        println!(
+            "{} | {} | {} | {} | {} | {}/{} | {}/{}",
+            row.name,
+            row.ref_cmds,
+            row.o0,
+            row.o2,
+            ratio,
+            row.ref_files,
+            row.ref_lines,
+            row.o2_files,
+            row.o2_lines
+        );
+    }
+    ExitCode::SUCCESS
 }
 
 fn check_opt_level(level: &str) -> Result<OptLevel, ExitCode> {

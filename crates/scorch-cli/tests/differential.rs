@@ -127,12 +127,18 @@ fn collect_pack_keys(pack: &Pack) -> BTreeSet<(String, String)> {
     keys
 }
 
+#[derive(Default)]
+struct Setup {
+    stubs: Vec<(String, bool)>,
+    presets: Vec<(String, String, i32)>,
+}
+
 fn check_level(
     level: OptLevel,
     base: &Module,
     map: &SourceMap,
     calls: &[String],
-    stubs: &[(String, bool)],
+    setup: &Setup,
     pack_dir: &Path,
 ) -> LevelOutcome {
     let mut module = base.clone();
@@ -143,8 +149,11 @@ fn check_level(
     }
 
     let mut env = Env::new(LIMIT);
-    for (cond, flag) in stubs {
+    for (cond, flag) in &setup.stubs {
         env.stubs.insert(cond.clone(), *flag);
+    }
+    for (holder, obj, value) in &setup.presets {
+        env.scores.insert((holder.clone(), obj.clone()), *value);
     }
     for (index, func) in module.funcs.iter().enumerate() {
         if !func.load {
@@ -189,11 +198,14 @@ fn check_level(
 
     let mut machine = Machine::new(loaded);
     machine.chain_limit = LIMIT;
-    for (cond, flag) in stubs {
+    for (cond, flag) in &setup.stubs {
         machine.stubs.insert(cond.clone(), *flag);
     }
     if let Err(err) = machine.run_tag("minecraft:load") {
         return LevelOutcome::Err(format!("simulator load tag: {err:?}"));
+    }
+    for (holder, obj, value) in &setup.presets {
+        machine.set_score(holder, obj, *value);
     }
     for name in calls {
         if let Err(err) = machine.call(&format!("{NS}:{name}")) {
@@ -234,12 +246,12 @@ fn check_all(
     base: &Module,
     map: &SourceMap,
     calls: &[String],
-    stubs: &[(String, bool)],
+    setup: &Setup,
     pack_dir: &Path,
     source: Option<&str>,
 ) -> CheckResult {
     for level in LEVELS {
-        match check_level(level, base, map, calls, stubs, pack_dir) {
+        match check_level(level, base, map, calls, setup, pack_dir) {
             LevelOutcome::Ok => {}
             LevelOutcome::OutOfFuel => return CheckResult::Skipped,
             LevelOutcome::Err(msg) => {
@@ -268,7 +280,11 @@ fn check_source_dir(label: &str, src_dir: &Path, text: &str, pack_dir: &Path) {
     } else {
         spec.calls.clone()
     };
-    check_all(label, &base, &map, &calls, &spec.stubs, pack_dir, None);
+    let setup = Setup {
+        stubs: spec.stubs,
+        presets: Vec::new(),
+    };
+    check_all(label, &base, &map, &calls, &setup, pack_dir, None);
 }
 
 #[test]
@@ -312,6 +328,62 @@ fn programs_agree_with_simulator() {
     check_source_dir("examples/sum_squares", &example, text, &pack_dir);
 }
 
+fn parse_bench_scores(path: &Path) -> Vec<(String, String, i32)> {
+    let text = fs::read_to_string(path).unwrap_or_else(|err| {
+        panic!("cannot read {}: {err}", path.display());
+    });
+    let mut scores = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = trimmed.split_whitespace().collect();
+        assert_eq!(parts.len(), 4, "bad score line `{trimmed}` in {}", path.display());
+        assert_eq!(parts[2], "=", "bad score line `{trimmed}` in {}", path.display());
+        let value: i32 = parts[3]
+            .parse()
+            .unwrap_or_else(|_| panic!("bad value in `{trimmed}` in {}", path.display()));
+        scores.push((parts[0].to_string(), parts[1].to_string(), value));
+    }
+    scores
+}
+
+#[test]
+fn benchmarks_agree_with_simulator() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pack_dir = tmp.path().join("pack");
+    let bench_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("bench");
+    let mut dirs: Vec<PathBuf> = fs::read_dir(&bench_root)
+        .expect("read bench dir")
+        .map(|entry| entry.expect("bench entry").path())
+        .filter(|path| path.is_dir())
+        .collect();
+    dirs.sort();
+    assert_eq!(dirs.len(), 7, "expected 7 benchmarks in {}", bench_root.display());
+
+    let calls = vec!["main".to_string()];
+    for dir in dirs {
+        let label = format!(
+            "benchmark {}",
+            dir.file_name().unwrap().to_string_lossy()
+        );
+        let (base, map) = match lower_and_check(&dir) {
+            Ok(result) => result,
+            Err(err) => panic!("{label}: compile failed:\n{err}"),
+        };
+        let presets = parse_bench_scores(&dir.join("inputs.txt"));
+        let setup = Setup {
+            stubs: Vec::new(),
+            presets,
+        };
+        check_all(&label, &base, &map, &calls, &setup, &pack_dir, None);
+    }
+}
+
 #[test]
 fn random_programs() {
     let limit: u64 = std::env::var("SCORCH_FUZZ")
@@ -340,7 +412,7 @@ fn random_programs() {
                 &base,
                 &map,
                 &calls,
-                &[],
+                &Setup::default(),
                 &pack_dir,
                 Some(&text)
             ),
