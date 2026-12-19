@@ -129,6 +129,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "scorch-sim"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
 name = "scorch-syntax"
 version = "0.1.0"
 dependencies = [
