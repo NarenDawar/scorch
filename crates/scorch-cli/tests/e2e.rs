@@ -205,9 +205,10 @@ fn example_sum_squares() {
         counts[0], counts[1], counts[2]
     );
     assert!(
-        counts[2] <= counts[0],
-        "O2 ({}) should not exceed O0 ({})",
-        counts[2],
-        counts[0]
+        counts[2] <= counts[1] && counts[1] <= counts[0],
+        "expected commands(O2) <= commands(O1) <= commands(O0), got O0={}, O1={}, O2={}",
+        counts[0],
+        counts[1],
+        counts[2]
     );
 }

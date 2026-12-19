@@ -5,10 +5,11 @@ use scorch_ir::ir::{BlockId, InstKind, Module};
 use scorch_sema::FuncId;
 use scorch_syntax::span::SourceMap;
 
-use crate::isel::{select_block, Ctx, SelTerm};
+use crate::isel::{select_block, Ctx};
+use crate::layout::layout_function;
 use crate::liveness::Liveness;
-use crate::lower::emit_parallel_copy;
 use crate::names::Names;
+use crate::peephole;
 use crate::regalloc::{allocate, check_alloc};
 
 pub fn lower_module_opt(
@@ -27,6 +28,20 @@ pub fn lower_module_opt(
         if let Err(err) = check_alloc(f, &live, &alloc) {
             panic!("{}: {err}", f.name);
         }
+        let mut entry_lines = Vec::new();
+        if !f.export {
+            for (i, &v) in f.blocks[0].params.iter().enumerate() {
+                let Some(k) = alloc.reg_of.get(v.0 as usize).copied().flatten() else {
+                    continue;
+                };
+                let dest = names.reg(fid, k);
+                let src = names.param(fid, i);
+                entry_lines.push(format!(
+                    "scoreboard players operation {dest} {obj} = {src} {obj}"
+                ));
+            }
+        }
+        let mut selected = BTreeMap::new();
         let mut edge_next = 0u32;
         {
             let mut cx = Ctx {
@@ -37,56 +52,31 @@ pub fn lower_module_opt(
                 obj: obj.clone(),
                 consts: &mut consts,
             };
-            for b in reverse_postorder(f) {
-                let selected = select_block(&mut cx, b, map);
-                let mut lines = Vec::new();
-                if b.0 == 0 && !f.export {
-                    for (i, &v) in f.blocks[0].params.iter().enumerate() {
-                        let Some(k) = alloc.reg_of.get(v.0 as usize).copied().flatten() else {
-                            continue;
-                        };
-                        let dest = names.reg(fid, k);
-                        let src = names.param(fid, i);
-                        lines.push(format!(
-                            "scoreboard players operation {dest} {obj} = {src} {obj}"
-                        ));
-                    }
-                }
-                lines.extend(selected.body);
-                match selected.term {
-                    SelTerm::Jump { target, copies } => {
-                        emit_parallel_copy(fid, &obj, names, &copies, &mut lines);
-                        lines.push(format!("function {}", names.block_fn(fid, target)));
-                    }
-                    SelTerm::Branch { cond, then, els } => {
-                        let then_name = branch_target(
-                            fid,
-                            names,
-                            &obj,
-                            &mut out,
-                            &mut edge_next,
-                            then,
-                        );
-                        let els_name = branch_target(
-                            fid,
-                            names,
-                            &obj,
-                            &mut out,
-                            &mut edge_next,
-                            els,
-                        );
-                        lines.push(format!(
-                            "execute {cond} run return run function {then_name}"
-                        ));
-                        lines.push(format!("function {els_name}"));
-                    }
-                    SelTerm::Return(return_lines) => lines.extend(return_lines),
-                    SelTerm::Unreachable => {}
-                }
-                out.insert(names.block_fn(fid, b), lines);
+            for &b in &reverse_postorder(f) {
+                selected.insert(b, select_block(&mut cx, b, map));
             }
         }
+        layout_function(
+            f,
+            fid,
+            names,
+            &obj,
+            &selected,
+            &entry_lines,
+            &mut out,
+            &mut edge_next,
+        );
     }
+    let mut protected = BTreeSet::new();
+    for (i, f) in m.funcs.iter().enumerate() {
+        if f.export || f.tick || f.load {
+            protected.insert(names.block_fn(FuncId(i as u32), BlockId(0)));
+        }
+    }
+    let objective = names.objective();
+    let ns = objective.strip_prefix("__").unwrap_or(&objective);
+    protected.insert(format!("{ns}:__/load"));
+    peephole::optimize(&mut out, &protected);
     (out, consts)
 }
 
@@ -113,28 +103,6 @@ fn reachable_funcs(m: &Module) -> BTreeSet<usize> {
         }
     }
     seen
-}
-
-fn branch_target(
-    fid: FuncId,
-    names: &Names,
-    obj: &str,
-    out: &mut BTreeMap<String, Vec<String>>,
-    edge_next: &mut u32,
-    side: (BlockId, Vec<(String, String)>),
-) -> String {
-    let (target, copies) = side;
-    let block_name = names.block_fn(fid, target);
-    if !copies.iter().any(|(dest, src)| dest != src) {
-        return block_name;
-    }
-    let name = names.edge_fn(fid, *edge_next);
-    *edge_next += 1;
-    let mut lines = Vec::new();
-    emit_parallel_copy(fid, obj, names, &copies, &mut lines);
-    lines.push(format!("function {block_name}"));
-    out.insert(name.clone(), lines);
-    name
 }
 
 #[cfg(test)]
@@ -398,6 +366,193 @@ export fn main() -> int {
         assert!(
             !out.keys().any(|k| k.starts_with(&prefix)),
             "helper function {helper_id} was emitted: {out:?}"
+        );
+    }
+
+    #[test]
+    fn if_else_join_inlined() {
+        let (out, _) = lower(
+            r##"
+export fn f() {
+    let x = score("#x", "o");
+    if x > 0 {
+        score("#a", "o") = 1;
+    } else {
+        score("#a", "o") = 2;
+    }
+    score("#b", "o") = 3;
+}
+"##,
+        );
+        let has_else_and_join = out.values().any(|lines| {
+            lines.iter().any(|l| l == "scoreboard players set #a o 2")
+                && lines.iter().any(|l| l == "scoreboard players set #b o 3")
+        });
+        assert!(has_else_and_join, "{out:?}");
+        assert!(!out.contains_key("d:__/f0/b3"), "{out:?}");
+    }
+
+    #[test]
+    fn small_return_block_duplicated() {
+        let (out, _) = lower(
+            r##"
+export fn f() -> int {
+    let x = score("#x", "o");
+    if x > 0 {
+        score("#a", "o") = 1;
+    } else {
+        score("#a", "o") = 2;
+    }
+    return 7;
+}
+"##,
+        );
+        let ret_line = "scoreboard players set $f.ret __d 7";
+        let holders = out
+            .values()
+            .filter(|lines| lines.iter().any(|l| l == ret_line))
+            .count();
+        assert_eq!(holders, 2, "{out:?}");
+        assert!(!out.contains_key("d:__/f0/b3"), "{out:?}");
+    }
+
+    #[test]
+    fn one_line_function_inlined() {
+        let src = r##"
+fn work() {
+    while true {
+        run "say 1";
+        run "say 2";
+        run "say 3";
+        run "say 4";
+        run "say 5";
+        run "say 6";
+        run "say 7";
+        run "say 8";
+        run "say 9";
+        run "say 10";
+        run "say 11";
+        run "say 12";
+        run "say 13";
+    }
+}
+export fn main() {
+    work();
+    work();
+}
+"##;
+        let (module, map) = compile_o2(src);
+        let names = Names::new("d", &module);
+        let work = module
+            .funcs
+            .iter()
+            .position(|f| f.name == "work")
+            .expect("work");
+        let main = module
+            .funcs
+            .iter()
+            .position(|f| f.name == "main")
+            .expect("main");
+        let entry = names.block_fn(FuncId(work as u32), BlockId(0));
+        let header = names.block_fn(FuncId(work as u32), BlockId(1));
+        let main_key = names.block_fn(FuncId(main as u32), BlockId(0));
+        let (out, _) = lower_module_opt(&module, &names, &map);
+        assert!(!out.contains_key(&entry), "{out:?}");
+        let calls = out[&main_key]
+            .iter()
+            .filter(|l| l.trim() == format!("function {header}"))
+            .count();
+        assert_eq!(calls, 2, "{out:?}");
+    }
+
+    #[test]
+    fn self_copy_dropped() {
+        let (out, _) = lower(
+            r##"
+export fn f() {
+    run "scoreboard players operation #a o = #a o";
+    run "scoreboard players set #b o 1";
+}
+"##,
+        );
+        let lines = lines_of(&out);
+        assert!(
+            !lines.iter().any(|l| l.contains("#a o = #a o")),
+            "{out:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l.trim() == "scoreboard players set #b o 1"),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn peephole_keeps_protected() {
+        let src = r##"
+export fn unused() {
+    run "scoreboard players operation #a o = #a o";
+    run "say unused";
+}
+
+#[load]
+fn init() {
+    run "say load";
+}
+
+export fn main() {
+    run "say main";
+}
+"##;
+        let (module, map) = compile_o2(src);
+        let names = Names::new("d", &module);
+        let init = module
+            .funcs
+            .iter()
+            .position(|f| f.name == "init")
+            .expect("init");
+        let init_key = names.block_fn(FuncId(init as u32), BlockId(0));
+        let (out, _) = lower_module_opt(&module, &names, &map);
+        assert!(out.contains_key("d:unused"), "{out:?}");
+        assert!(out.contains_key(&init_key), "{out:?}");
+        assert!(
+            !lines_of(&out).iter().any(|l| l.contains("#a o = #a o")),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn loop_header_is_function() {
+        let src = r##"
+export fn f() {
+    var i = score("#i", "o");
+    let n = score("#n", "o");
+    while i < n {
+        score("#s", "o") = i;
+        i = i + 1;
+    }
+    score("#x", "o") = i;
+    score("#y", "o") = n;
+    score("#z", "o") = 0;
+}
+"##;
+        let (module, map) = compile_o2(src);
+        let names = Names::new("d", &module);
+        let f = &module.funcs[0];
+        let preds = scorch_ir::cfg_utils::predecessors(f);
+        let header = (0..f.blocks.len())
+            .map(|b| BlockId(b as u32))
+            .find(|b| preds[b.0 as usize].len() == 2)
+            .expect("loop header");
+        let header_key = names.block_fn(FuncId(0), header);
+        let else_target = match &f.blocks[header.0 as usize].term {
+            scorch_ir::ir::Terminator::Branch { els, .. } => els.block,
+            other => panic!("header terminator is {other:?}"),
+        };
+        let (out, _) = lower_module_opt(&module, &names, &map);
+        assert!(out.contains_key(&header_key), "{out:?}");
+        assert!(
+            !out.contains_key(&names.block_fn(FuncId(0), else_target)),
+            "{out:?}"
         );
     }
 
