@@ -10,6 +10,7 @@ pub mod manager;
 pub mod purity;
 pub mod sccp;
 pub mod simplify;
+pub mod thread;
 
 pub use cfg::SimplifyCfg;
 pub use dce::Dce;
@@ -17,6 +18,7 @@ pub use fold::Fold;
 pub use inline::Inline;
 pub use sccp::Sccp;
 pub use simplify::Simplify;
+pub use thread::Thread;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OptLevel {
