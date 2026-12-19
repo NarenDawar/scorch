@@ -1,0 +1,10 @@
+---
+source: crates/scorch-opt/src/simplify.rs
+assertion_line: 307
+expression: "simplify_after(\"const NEG: int = -1; fn f(x: int) -> int { return x / NEG; }\")"
+---
+fn f(v0: int) -> int
+b0(v0: int):
+  v1 = iconst -1
+  v2 = neg v0
+  ret v2

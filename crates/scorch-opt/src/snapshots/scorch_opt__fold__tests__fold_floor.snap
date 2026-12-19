@@ -1,0 +1,37 @@
+---
+source: crates/scorch-opt/src/fold.rs
+assertion_line: 148
+expression: "before_after(&before, &after)"
+---
+=== before ===
+fn f() -> int
+b0():
+  v0 = iconst 7
+  v1 = neg v0
+  v2 = iconst 2
+  v3 = div v1, v2
+  ret v3
+
+fn g() -> int
+b0():
+  v0 = iconst 7
+  v1 = iconst 2
+  v2 = neg v1
+  v3 = rem v0, v2
+  ret v3
+=== after ===
+fn f() -> int
+b0():
+  v0 = iconst 7
+  v1 = iconst -7
+  v2 = iconst 2
+  v3 = iconst -4
+  ret v3
+
+fn g() -> int
+b0():
+  v0 = iconst 7
+  v1 = iconst 2
+  v2 = iconst -2
+  v3 = iconst -1
+  ret v3

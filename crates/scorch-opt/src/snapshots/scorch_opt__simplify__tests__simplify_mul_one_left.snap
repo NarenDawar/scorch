@@ -1,0 +1,10 @@
+---
+source: crates/scorch-opt/src/simplify.rs
+assertion_line: 265
+expression: "simplify_after(\"fn f(x: int) -> int { return 1 * x; }\")"
+---
+fn f(v0: int) -> int
+b0(v0: int):
+  v1 = iconst 1
+  v2 = mul v1, v0
+  ret v0
