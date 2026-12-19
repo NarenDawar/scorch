@@ -1,4 +1,6 @@
 pub mod build;
+pub mod cfg_utils;
+pub mod dom;
 pub mod interp;
 pub mod ir;
 pub mod print;

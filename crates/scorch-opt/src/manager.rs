@@ -2,16 +2,28 @@ use scorch_ir::print::print_function;
 use scorch_ir::verify::verify;
 use scorch_ir::Module;
 
-use crate::{OptLevel, Pass, dce::Dce, fold::Fold, simplify::Simplify};
+use crate::{
+    OptLevel, Pass, cfg::SimplifyCfg, dce::Dce, fold::Fold, sccp::Sccp, simplify::Simplify,
+};
 
 const MAX_ROUNDS: usize = 8;
 
 pub(crate) fn run(m: &mut Module, level: OptLevel) {
     let mut passes: Vec<Box<dyn Pass>> = match level {
         OptLevel::O0 => Vec::new(),
-        OptLevel::O1 | OptLevel::O2 => {
-            vec![Box::new(Fold), Box::new(Simplify), Box::new(Dce)]
-        }
+        OptLevel::O1 => vec![
+            Box::new(Fold),
+            Box::new(Simplify),
+            Box::new(SimplifyCfg),
+            Box::new(Dce),
+        ],
+        OptLevel::O2 => vec![
+            Box::new(Sccp),
+            Box::new(Fold),
+            Box::new(Simplify),
+            Box::new(SimplifyCfg),
+            Box::new(Dce),
+        ],
     };
     for _ in 0..MAX_ROUNDS {
         let mut changed = false;
