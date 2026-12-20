@@ -47,8 +47,9 @@ cargo test -p scorch-cli --test e2e
 - `-O0`: naive code generation, one register per SSA value.
 - `-O1`: constant folding, algebraic simplification, CFG simplification, DCE,
   plus the optimizing back end.
-- `-O2`: adds inlining, sparse conditional constant propagation and branch
-  threading (removes the bool joins `&&` / `||` produce).
+- `-O2`: adds inlining, sparse conditional constant propagation, branch
+  threading (removes the bool joins `&&` / `||` produce) and tail duplication of
+  tiny return blocks reached with constants (so `return 1` stores `1` directly).
 
 The optimizing back end (`-O1`/`-O2`) does:
 
