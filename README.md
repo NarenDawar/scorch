@@ -40,27 +40,84 @@ Run them with:
 cargo test -p scorch-cli --test e2e
 ```
 
+## Optimization levels
+
+`build`, `run`, `explain` and `bench` take `-O0`, `-O1` or `-O2` (default `-O2`).
+
+- `-O0`: naive code generation, one register per SSA value.
+- `-O1`: constant folding, algebraic simplification, CFG simplification, DCE,
+  plus the optimizing back end.
+- `-O2`: adds inlining, sparse conditional constant propagation and branch
+  threading (removes the bool joins `&&` / `||` produce).
+
+The optimizing back end (`-O1`/`-O2`) does:
+
+- register allocation with coalescing of block params and two-address
+  affinities (`d = a op b` reuses `a`'s register, or `b`'s for commutative ops);
+- early argument copies: a loop latch that rotates values (`x = y; y = f(x)`)
+  copies into the dead param's register first, so the new value is computed in
+  place;
+- instruction selection by measured command cost: immediates (`add`/`remove`,
+  `matches` ranges), constant holders loaded once for `*=` `/=` `%=`, conditions
+  fused into `execute if score`;
+- block layout with tail-paste of small blocks and loop-header duplication,
+  `return run function` tail calls and if-conversion;
+- a text peephole pass: self-copy removal, commutative swap rewrite
+  (`x op= y` + swap through a temp becomes 3 commands), call forwarding and
+  deleting unreferenced functions.
+
+`scorch explain <src> <fn>` prints the IR after each pass and the emitted files.
+
+## Benchmarks
+
+`cargo run -p scorch-cli -- bench` compiles every program in `bench/` at `-O0`
+and `-O2`, runs it and its hand-written reference pack (`bench/*/ref`) in the
+simulator, checks the expected scores and counts executed commands:
+
+| bench | hand-written | -O0 | -O2 | -O2 / ref |
+|---|---|---|---|---|
+| collatz | 1045 | 2804 | 893 | 0.85 |
+| fib_iter | 126 | 279 | 127 | 1.01 |
+| gcd | 23 | 52 | 23 | 1.00 |
+| is_prime | 703 | 1677 | 705 | 1.00 |
+| isqrt | 93 | 207 | 94 | 1.01 |
+| powmod | 104 | 298 | 104 | 1.00 |
+| sum_squares | 65 | 167 | 66 | 1.02 |
+
+The remaining `+1` losses (fib_iter, isqrt, sum_squares) come from the
+loop-entry test: the hand-written packs test the loop condition once before the
+first iteration with knowledge of the start values, and Scorch still emits the
+general entry test. Threading that test away needs SSA repair across the loop
+region, which is parked for milestone 3.
+
 ## Real-game agreement tests
 
 The ignored tests in `crates/scorch-mc/tests/realgame.rs` compare the simulator
-against a real Minecraft server for `examples/sum_squares` and
-`tests/programs/arith.sco`. They need the server under `tools/`:
+against a real Minecraft server: `examples/sum_squares` and `arith.sco` at
+`-O0`, and every end-to-end program, every benchmark at `-O2` and every
+hand-written reference. They need the server under `tools/`:
 
 ```sh
 cargo run -p scorch-mc -- setup
-cargo test -p scorch-mc --test realgame -- --ignored
+cargo test -p scorch-mc --test realgame -- --ignored --test-threads=1
 ```
 
-Real-game status: **passing** on Minecraft Java 26.4.1 (2026-12-18): `sum_squares`
-and every `arith` expectation match both the expected values and the simulator.
+Real-game status: **passing** on Minecraft Java 26.4.1 (2026-12-20): all
+expectations match both the expected values and the simulator.
+
+## Differential tests
+
+`crates/scorch-cli/tests/differential.rs` runs every end-to-end program and
+random generated programs through the IR interpreter and the simulator at every
+level and compares scores. `SCORCH_FUZZ=<n>` sets the number of random seeds
+(3000 seeds take about 12 minutes).
 
 ## Milestone status
 
-Milestone 1 (`-O0`): lexer, parser, semantic analysis, SSA IR, naive codegen,
-simulator, end-to-end programs and harness are complete. Optimizations (`-O1`,
-`-O2`) are not yet implemented.
+Milestone 1 (`-O0` compiler, simulator, harness) and milestone 2 (optimizer,
+optimizing back end, benchmarks) are complete.
 
-## Known limitations (milestone 1)
+## Known limitations
 
 - The simulator supports only the `execute` subforms Scorch emits (`if`/`unless
   score`, `store`, `run`) plus `if <stubbed condition>`, so raw `run` commands
@@ -68,10 +125,4 @@ simulator, end-to-end programs and harness are complete. Optimizations (`-O1`,
 - `for i in a..=2147483647` never terminates.
 - Recursion is rejected (`E0211`).
 - Exported functions take no parameters.
-
-## Baseline (`-O0`)
-
-`cargo run -p scorch-cli -- run examples/sum_squares main` executes **167**
-commands. That is the `-O0` baseline milestone 2 must beat (the hand-written
-minimum for `sum_squares(10)` in the simulator's `loop_sums_squares` test is
-**64** commands).
+- Loops with constant trip counts are not unrolled.
