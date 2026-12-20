@@ -1,0 +1,37 @@
+---
+source: crates/scorch-opt/src/sccp.rs
+assertion_line: 391
+expression: "before_after(&before, &after)"
+---
+=== before ===
+fn f() -> int
+b0():
+  v0 = score_load "#a" "o"
+  v1 = iconst 5
+  v2 = gt v0, v1
+  br v2, b1(), b2()
+b1():
+  v3 = iconst 1
+  ret v3
+b2():
+  jump b3()
+b3():
+  v5 = iconst 1
+  v6 = add v0, v5
+  ret v6
+=== after ===
+fn f() -> int
+b0():
+  v0 = score_load "#a" "o"
+  v1 = iconst 5
+  v2 = gt v0, v1
+  br v2, b1(), b2()
+b1():
+  v3 = iconst 1
+  ret v3
+b2():
+  jump b3()
+b3():
+  v5 = iconst 1
+  v6 = add v0, v5
+  ret v6

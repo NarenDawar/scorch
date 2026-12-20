@@ -1,0 +1,24 @@
+---
+source: crates/scorch-opt/src/cfg.rs
+assertion_line: 202
+expression: "before_after(&before, &after)"
+---
+=== before ===
+fn f() -> int
+b0():
+  v0 = iconst 0
+  br v0, b1(), b2()
+b1():
+  v1 = iconst 1
+  ret v1
+b2():
+  jump b3()
+b3():
+  v2 = iconst 2
+  ret v2
+=== after ===
+fn f() -> int
+b0():
+  v0 = iconst 0
+  v2 = iconst 2
+  ret v2

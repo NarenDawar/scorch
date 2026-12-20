@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use crate::cfg_utils::{predecessors, reverse_postorder};
+use crate::dom::{dominates, idoms};
 use crate::ir::*;
 use scorch_sema::Ty;
 
@@ -38,76 +40,6 @@ fn build_cfg(f: &Function) -> Result<Vec<Vec<usize>>, String> {
     Ok(succs)
 }
 
-fn postorder(v: usize, succs: &[Vec<usize>], seen: &mut [bool], post: &mut Vec<usize>) {
-    seen[v] = true;
-    for &w in &succs[v] {
-        if !seen[w] {
-            postorder(w, succs, seen, post);
-        }
-    }
-    post.push(v);
-}
-
-fn intersect(mut b1: usize, mut b2: usize, idom: &[usize], rpo: &[usize]) -> usize {
-    while b1 != b2 {
-        while rpo[b1] > rpo[b2] {
-            b1 = idom[b1];
-        }
-        while rpo[b2] > rpo[b1] {
-            b2 = idom[b2];
-        }
-    }
-    b1
-}
-
-fn dominators(preds: &[Vec<usize>], rpo_order: &[usize]) -> Vec<usize> {
-    let n = preds.len();
-    let mut rpo = vec![0usize; n];
-    for (i, &b) in rpo_order.iter().enumerate() {
-        rpo[b] = i;
-    }
-    let mut idom = vec![usize::MAX; n];
-    idom[rpo_order[0]] = rpo_order[0];
-    loop {
-        let mut changed = false;
-        for &b in rpo_order.iter().skip(1) {
-            let mut new_idom = usize::MAX;
-            for &p in &preds[b] {
-                if idom[p] == usize::MAX {
-                    continue;
-                }
-                new_idom = if new_idom == usize::MAX {
-                    p
-                } else {
-                    intersect(p, new_idom, &idom, &rpo)
-                };
-            }
-            if idom[b] != new_idom {
-                idom[b] = new_idom;
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    idom
-}
-
-fn dominates(d: usize, b: usize, idom: &[usize]) -> bool {
-    let mut cur = b;
-    loop {
-        if cur == d {
-            return true;
-        }
-        let next = idom[cur];
-        if next == cur {
-            return false;
-        }
-        cur = next;
-    }
-}
-
 fn define_value(
     f: &Function,
     defs: &mut HashMap<u32, (usize, usize)>,
@@ -133,7 +65,7 @@ fn define_value(
 fn use_value(
     f: &Function,
     defs: &HashMap<u32, (usize, usize)>,
-    idom: &[usize],
+    idom: &[Option<BlockId>],
     block: usize,
     order: usize,
     v: Value,
@@ -147,7 +79,7 @@ fn use_value(
     let ok = if dblock == block {
         dorder < order
     } else {
-        dominates(dblock, block, idom)
+        dominates(idom, BlockId(dblock as u32), BlockId(block as u32))
     };
     if !ok {
         return Err(format!(
@@ -199,7 +131,7 @@ fn expect_no_result(f: &Function, inst: &Inst, kind: &str) -> Result<(), String>
 fn check_block_call(
     f: &Function,
     defs: &HashMap<u32, (usize, usize)>,
-    idom: &[usize],
+    idom: &[Option<BlockId>],
     source: usize,
     order: usize,
     call: &BlockCall,
@@ -234,31 +166,27 @@ fn verify_function(m: &Module, f: &Function) -> Result<(), String> {
         return Err(format!("function {} has no entry block", f.name));
     }
     let n = f.blocks.len();
-    let succs = build_cfg(f)?;
-    let mut preds = vec![Vec::new(); n];
-    for (b, targets) in succs.iter().enumerate() {
-        for &t in targets {
-            preds[t].push(b);
-        }
-    }
+    build_cfg(f)?;
+    let preds = predecessors(f);
     if !preds[0].is_empty() {
         return Err(format!(
             "entry block b0 in function {} has predecessors",
             f.name
         ));
     }
-    let mut seen = vec![false; n];
-    let mut post = Vec::new();
-    postorder(0, &succs, &mut seen, &mut post);
-    if post.len() != n {
+    let reachable = reverse_postorder(f);
+    if reachable.len() != n {
+        let mut seen = vec![false; n];
+        for b in &reachable {
+            seen[b.0 as usize] = true;
+        }
         let missing = seen.iter().position(|&s| !s).unwrap_or(0);
         return Err(format!(
             "block b{missing} in function {} is unreachable",
             f.name
         ));
     }
-    let rpo_order: Vec<usize> = post.into_iter().rev().collect();
-    let idom = dominators(&preds, &rpo_order);
+    let idom = idoms(f);
 
     let mut defs: HashMap<u32, (usize, usize)> = HashMap::new();
     for (b, block) in f.blocks.iter().enumerate() {
@@ -344,6 +272,25 @@ fn verify_function(m: &Module, f: &Function) -> Result<(), String> {
                     if t != Ty::Bool {
                         return Err(format!(
                             "not operand must be bool (function {})",
+                            f.name
+                        ));
+                    }
+                }
+                InstKind::Copy(v) => {
+                    let Some(r) = inst.result else {
+                        return Err(format!(
+                            "copy must produce a result (function {})",
+                            f.name
+                        ));
+                    };
+                    let t = use_value(f, &defs, &idom, b, order, *v)?;
+                    let got = f.value_types[r.0 as usize];
+                    if got != t {
+                        return Err(format!(
+                            "copy result v{} has type {}, expected {} (function {})",
+                            r.0,
+                            ty_name(got),
+                            ty_name(t),
                             f.name
                         ));
                     }
@@ -813,6 +760,37 @@ mod tests {
         );
         let err = verify(&module(f)).unwrap_err();
         assert!(err.contains("iconst") && err.contains("bool"), "{err}");
+    }
+
+    #[test]
+    fn verify_accepts_copy() {
+        let f = func(
+            "f",
+            Ty::Int,
+            vec![Ty::Int, Ty::Int],
+            vec![Block {
+                params: vec![Value(0)],
+                insts: vec![inst(Some(1), InstKind::Copy(Value(0)))],
+                term: Terminator::Return(Some(Value(1))),
+            }],
+        );
+        assert_eq!(verify(&module(f)), Ok(()));
+    }
+
+    #[test]
+    fn verify_rejects_copy_type_mismatch() {
+        let f = func(
+            "f",
+            Ty::Unit,
+            vec![Ty::Int, Ty::Bool],
+            vec![Block {
+                params: vec![Value(0)],
+                insts: vec![inst(Some(1), InstKind::Copy(Value(0)))],
+                term: Terminator::Return(None),
+            }],
+        );
+        let err = verify(&module(f)).unwrap_err();
+        assert!(err.contains("copy") && err.contains("type"), "{err}");
     }
 
     #[test]

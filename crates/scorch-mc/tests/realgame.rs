@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use scorch_cli::compile_dir;
+use scorch_cli::{OptLevel, compile_dir};
 use scorch_mc::server::McServer;
 use scorch_mc::tools_dir;
 use scorch_sim::machine::Machine;
@@ -16,8 +16,27 @@ fn workspace_root() -> PathBuf {
         .join("..")
 }
 
+/// Starts the server after removing packs these tests installed earlier: they
+/// stay in the world, and two packs sharing a namespace (`demo`) shadow each other.
+fn start_clean_server() -> McServer {
+    let datapacks = tools_dir().join("server").join("world").join("datapacks");
+    if let Ok(entries) = fs::read_dir(&datapacks) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let ours = ["scorch_e2e_", "scorch_p_", "scorch_b_"]
+                .iter()
+                .any(|p| name.starts_with(p))
+                || name == "scorch_ref";
+            if ours {
+                fs::remove_dir_all(entry.path()).expect("remove stale pack");
+            }
+        }
+    }
+    McServer::start(&tools_dir()).expect("start server")
+}
+
 fn pack_for(src: &Path, ns: &str) -> (PathBuf, tempfile::TempDir) {
-    let (pack, _) = compile_dir(src, ns).expect("compile");
+    let (pack, _) = compile_dir(src, ns, OptLevel::O0).expect("compile");
     let tmp = tempfile::tempdir().unwrap();
     let pack_dir = tmp.path().join("pack");
     pack.write_to(&pack_dir).expect("write pack");
@@ -43,7 +62,7 @@ fn sum_squares_agrees_with_real_game() {
     let sim_value = machine.score("#result", "test");
     assert_eq!(sim_value, Some(285));
 
-    let mut server = McServer::start(&tools_dir()).expect("start server");
+    let mut server = start_clean_server();
     server
         .install_pack(&pack_dir, "scorch_e2e_sum_squares")
         .expect("install pack");
@@ -95,7 +114,7 @@ fn arith_agrees_with_real_game() {
 
     let machine = sim_pack(&pack_dir, "demo:main");
 
-    let mut server = McServer::start(&tools_dir()).expect("start server");
+    let mut server = start_clean_server();
     server
         .install_pack(&pack_dir, "scorch_e2e_arith")
         .expect("install pack");
@@ -107,6 +126,140 @@ fn arith_agrees_with_real_game() {
         assert_eq!(sim, Some(*expected), "sim {holder} {obj}");
         assert_eq!(game, Some(*expected), "game {holder} {obj}");
         assert_eq!(game, sim, "game/sim {holder} {obj}");
+    }
+    server.stop().expect("stop server");
+}
+
+fn parse_call(path: &Path) -> Option<String> {
+    let text = fs::read_to_string(path).expect("read program");
+    text.lines()
+        .find_map(|l| l.trim().strip_prefix("// call:").map(|c| c.trim().to_string()))
+}
+
+fn parse_score_file(path: &Path) -> Vec<(String, String, i32)> {
+    let text = fs::read_to_string(path).expect("read scores");
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| {
+            let parts: Vec<&str> = l.split_whitespace().collect();
+            assert_eq!(parts.len(), 4, "bad score line: {l}");
+            (parts[0].to_string(), parts[1].to_string(), parts[3].parse().unwrap())
+        })
+        .collect()
+}
+
+fn write_pack(src: &Path, ns: &str, level: OptLevel, dir: &Path) -> PathBuf {
+    let (pack, _) = compile_dir(src, ns, level).expect("compile");
+    let pack_dir = dir.join(ns);
+    pack.write_to(&pack_dir).expect("write pack");
+    pack_dir
+}
+
+/// Seeds inputs, clears expected holders, runs `call` in the game, and checks
+/// every expected score against the simulator and the expected value.
+fn check_game_run(
+    server: &mut McServer,
+    pack_dir: &Path,
+    call: &str,
+    inputs: &[(String, String, i32)],
+    expects: &[(String, String, i32)],
+    label: &str,
+) {
+    let loaded = load_pack(pack_dir).expect("load pack");
+    let mut machine = Machine::new(loaded);
+    machine.run_tag("minecraft:load").expect("load tag");
+    for (holder, obj, value) in inputs {
+        machine.set_score(holder, obj, *value);
+    }
+    machine.call(call).expect("sim call");
+
+    for (holder, obj, value) in inputs {
+        server.cmd(&format!("scoreboard objectives add {obj} dummy")).unwrap();
+        server
+            .cmd(&format!("scoreboard players set {holder} {obj} {value}"))
+            .unwrap();
+    }
+    for (holder, obj, _) in expects {
+        server.cmd(&format!("scoreboard players reset {holder} {obj}")).unwrap();
+    }
+    server.cmd(&format!("function {call}")).expect("run in game");
+    for (holder, obj, expected) in expects {
+        let sim = machine.score(holder, obj);
+        let game = server.get_score(holder, obj).expect("get score");
+        assert_eq!(sim, Some(*expected), "{label}: sim {holder} {obj}");
+        assert_eq!(game, Some(*expected), "{label}: game {holder} {obj}");
+    }
+}
+
+#[test]
+#[ignore]
+fn o2_programs_and_benches_agree_with_real_game() {
+    let _guard = SERVER_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    let root = workspace_root();
+    let tmp = tempfile::tempdir().unwrap();
+    let mut server = start_clean_server();
+
+    let programs = root.join("crates").join("scorch-cli").join("tests").join("programs");
+    let mut entries: Vec<PathBuf> = fs::read_dir(&programs)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "sco"))
+        .collect();
+    entries.sort();
+    let mut ran = 0;
+    for program in entries {
+        let text = fs::read_to_string(&program).unwrap();
+        let expects = parse_expects(&program);
+        // test_stub relies on simulator entity stubs; error programs have no expects.
+        if expects.is_empty() || text.contains("// stub:") {
+            continue;
+        }
+        let stem = program.file_stem().unwrap().to_str().unwrap().to_string();
+        let call = parse_call(&program).expect("call header");
+        let src = tmp.path().join("src").join(&stem);
+        fs::create_dir_all(&src).unwrap();
+        fs::copy(&program, src.join(format!("{stem}.sco"))).unwrap();
+        let ns = format!("p_{stem}");
+        let pack_dir = write_pack(&src, &ns, OptLevel::O2, tmp.path());
+        server.install_pack(&pack_dir, &format!("scorch_{ns}")).expect("install");
+        check_game_run(&mut server, &pack_dir, &format!("{ns}:{call}"), &[], &expects, &stem);
+        ran += 1;
+    }
+    assert!(ran >= 10, "only {ran} programs ran");
+
+    let bench = root.join("bench");
+    let mut names: Vec<String> = fs::read_dir(&bench)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.is_dir())
+        .map(|p| p.file_name().unwrap().to_str().unwrap().to_string())
+        .collect();
+    names.sort();
+    assert!(!names.is_empty());
+    for name in &names {
+        let dir = bench.join(name);
+        let inputs = parse_score_file(&dir.join("inputs.txt"));
+        let expects = parse_score_file(&dir.join("expect.txt"));
+        let pack_dir = write_pack(&dir, name, OptLevel::O2, tmp.path());
+        server.install_pack(&pack_dir, &format!("scorch_b_{name}")).expect("install");
+        check_game_run(
+            &mut server,
+            &pack_dir,
+            &format!("{name}:main"),
+            &inputs,
+            &expects,
+            &format!("{name} O2"),
+        );
+        // All reference packs share the `ref` namespace: install one at a time.
+        server.install_pack(&dir.join("ref"), "scorch_ref").expect("install ref");
+        check_game_run(
+            &mut server,
+            &dir.join("ref"),
+            "ref:main",
+            &inputs,
+            &expects,
+            &format!("{name} ref"),
+        );
     }
     server.stop().expect("stop server");
 }

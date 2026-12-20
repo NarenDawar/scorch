@@ -4,18 +4,25 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use scorch_ir::ir::{BlockId, Module};
+use scorch_opt::OptLevel;
 use scorch_sema::FuncId;
 use scorch_syntax::span::SourceMap;
 
 use crate::lower::lower_module;
 use crate::names::Names;
+use crate::opt_lower::lower_module_opt;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Datapack {
     pub files: BTreeMap<PathBuf, String>,
 }
 
-pub fn build_pack(ns: &str, m: &Module, map: &SourceMap) -> Datapack {
+pub fn build_pack(
+    ns: &str,
+    m: &Module,
+    map: &SourceMap,
+    level: OptLevel,
+) -> Datapack {
     let names = Names::new(ns, m);
     let obj = names.objective();
     let mut files = BTreeMap::new();
@@ -26,18 +33,33 @@ pub fn build_pack(ns: &str, m: &Module, map: &SourceMap) -> Datapack {
             .to_string(),
     );
 
+    let (lowered, load_text) = match level {
+        OptLevel::O0 => {
+            let lowered = lower_module(m, &names, map);
+            let load = format!("scoreboard objectives add {obj} dummy\n");
+            (lowered, load)
+        }
+        OptLevel::O1 | OptLevel::O2 => {
+            let (lowered, consts) = lower_module_opt(m, &names, map);
+            let mut load = format!("scoreboard objectives add {obj} dummy\n");
+            for c in consts {
+                load.push_str(&format!(
+                    "scoreboard players set {} {obj} {c}\n",
+                    Names::const_holder(c)
+                ));
+            }
+            (lowered, load)
+        }
+    };
+
     let mut load_fn = PathBuf::from("data");
     load_fn.push(ns);
     load_fn.push("function");
     load_fn.push("__");
     load_fn.push("load.mcfunction");
-    files.insert(
-        load_fn,
-        format!("scoreboard objectives add {obj} dummy\n"),
-    );
+    files.insert(load_fn, load_text);
 
-    let lowered = lower_module(m, &names, map);
-    for (loc, lines) in lowered {
+    for (loc, lines) in &lowered {
         let path = function_path(loc.as_str());
         files.insert(path, format!("{}\n", lines.join("\n")));
     }
@@ -45,11 +67,13 @@ pub fn build_pack(ns: &str, m: &Module, map: &SourceMap) -> Datapack {
     let mut load_values = vec![format!("{ns}:__/load")];
     let mut tick_values = Vec::new();
     for (i, f) in m.funcs.iter().enumerate() {
-        if f.load {
-            load_values.push(names.block_fn(FuncId(i as u32), BlockId(0)));
+        let entry = names.block_fn(FuncId(i as u32), BlockId(0));
+        let emitted = level == OptLevel::O0 || lowered.contains_key(&entry);
+        if f.load && emitted {
+            load_values.push(entry.clone());
         }
-        if f.tick {
-            tick_values.push(names.block_fn(FuncId(i as u32), BlockId(0)));
+        if f.tick && emitted {
+            tick_values.push(entry);
         }
     }
     files.insert(

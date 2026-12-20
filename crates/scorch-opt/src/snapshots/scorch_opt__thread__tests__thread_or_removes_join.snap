@@ -1,0 +1,49 @@
+---
+source: crates/scorch-opt/src/thread.rs
+assertion_line: 681
+expression: "before_after(&before, &after)"
+---
+=== before ===
+fn f() -> int
+b0():
+  v0 = score_load "#a" "o"
+  v1 = score_load "#b" "o"
+  v2 = iconst 0
+  v3 = iconst 0
+  v4 = gt v0, v3
+  br v4, b2(v4), b1()
+b1():
+  v7 = iconst 0
+  v8 = gt v1, v7
+  jump b2(v8)
+b2(v5: bool):
+  br v5, b3(), b4()
+b3():
+  raw "say x"
+  v9 = iconst 1
+  jump b5(v9)
+b4():
+  jump b5(v2)
+b5(v10: int):
+  ret v10
+=== after ===
+fn f() -> int
+b0():
+  v0 = score_load "#a" "o"
+  v1 = score_load "#b" "o"
+  v2 = iconst 0
+  v3 = iconst 0
+  v4 = gt v0, v3
+  br v4, b2(), b1()
+b1():
+  v7 = iconst 0
+  v8 = gt v1, v7
+  br v8, b2(), b3()
+b2():
+  raw "say x"
+  v9 = iconst 1
+  jump b4(v9)
+b3():
+  jump b4(v2)
+b4(v10: int):
+  ret v10

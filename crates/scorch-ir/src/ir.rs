@@ -65,6 +65,7 @@ pub enum InstKind {
     Cmp(CmpOp, Value, Value),
     Neg(Value),
     Not(Value),
+    Copy(Value),
     Call(FuncId, Vec<Value>),
     ScoreLoad { holder: String, obj: String },
     ScoreStore { holder: String, obj: String, value: Value },

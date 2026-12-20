@@ -1,0 +1,415 @@
+use std::collections::HashMap;
+
+use scorch_sema::FuncId;
+use scorch_sema::arith::{self, ArithOp};
+
+use crate::ir::*;
+
+pub struct Env {
+    pub scores: HashMap<(String, String), i32>,
+    pub stubs: HashMap<String, bool>,
+    pub raw_log: Vec<String>,
+    pub fuel: u64,
+}
+
+impl Env {
+    pub fn new(fuel: u64) -> Self {
+        Self {
+            scores: HashMap::new(),
+            stubs: HashMap::new(),
+            raw_log: Vec::new(),
+            fuel,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InterpError {
+    OutOfFuel,
+    UnstubbedTest(String),
+    Unreachable,
+}
+
+pub fn call(
+    m: &Module,
+    f: FuncId,
+    args: &[i32],
+    env: &mut Env,
+) -> Result<Option<i32>, InterpError> {
+    let func = &m.funcs[f.0 as usize];
+    let mut values = vec![0i32; func.value_types.len()];
+    let entry = &func.blocks[0];
+    for (param, &arg) in entry.params.iter().zip(args) {
+        values[param.0 as usize] = arg;
+    }
+    let mut block_index = 0usize;
+    loop {
+        let block = &func.blocks[block_index];
+        for inst in &block.insts {
+            spend(env)?;
+            match &inst.kind {
+                InstKind::Iconst(n) => write(&mut values, inst.result, *n),
+                InstKind::Binary(op, a, b) => {
+                    let value = arith::apply(map_binop(*op), read(&values, *a), read(&values, *b));
+                    write(&mut values, inst.result, value);
+                }
+                InstKind::Cmp(op, a, b) => {
+                    let value = compare(*op, read(&values, *a), read(&values, *b));
+                    write(&mut values, inst.result, value);
+                }
+                InstKind::Neg(a) => {
+                    let value = read(&values, *a).wrapping_neg();
+                    write(&mut values, inst.result, value);
+                }
+                InstKind::Not(a) => {
+                    let value = 1 - read(&values, *a);
+                    write(&mut values, inst.result, value);
+                }
+                InstKind::Copy(a) => {
+                    let value = read(&values, *a);
+                    write(&mut values, inst.result, value);
+                }
+                InstKind::Call(callee, call_args) => {
+                    let bound: Vec<i32> = call_args.iter().map(|&a| read(&values, a)).collect();
+                    let result = call(m, *callee, &bound, env)?;
+                    write(&mut values, inst.result, result.unwrap_or(0));
+                }
+                InstKind::ScoreLoad { holder, obj } => {
+                    let value = env
+                        .scores
+                        .get(&(holder.clone(), obj.clone()))
+                        .copied()
+                        .unwrap_or(0);
+                    write(&mut values, inst.result, value);
+                }
+                InstKind::ScoreStore { holder, obj, value } => {
+                    let v = read(&values, *value);
+                    env.scores.insert((holder.clone(), obj.clone()), v);
+                }
+                InstKind::RawCmd(s) => {
+                    env.raw_log.push(s.clone());
+                    apply_scoreboard_set(s, env);
+                }
+                InstKind::RawTest(s) => {
+                    let value = *env
+                        .stubs
+                        .get(s)
+                        .ok_or_else(|| InterpError::UnstubbedTest(s.clone()))?;
+                    write(&mut values, inst.result, i32::from(value));
+                }
+            }
+        }
+        spend(env)?;
+        match &block.term {
+            Terminator::Jump(target) => {
+                block_index = enter(&func.blocks, target, &mut values);
+            }
+            Terminator::Branch { cond, then, els } => {
+                let taken = if read(&values, *cond) != 0 { then } else { els };
+                block_index = enter(&func.blocks, taken, &mut values);
+            }
+            Terminator::Return(value) => {
+                return Ok(value.map(|v| read(&values, v)));
+            }
+            Terminator::Unreachable => return Err(InterpError::Unreachable),
+        }
+    }
+}
+
+pub fn run_entry(m: &Module, f: FuncId, env: &mut Env) -> Result<Option<i32>, InterpError> {
+    call(m, f, &[], env)
+}
+
+fn apply_scoreboard_set(command: &str, env: &mut Env) {
+    let parts: Vec<&str> = command.split_whitespace().collect();
+    if let ["scoreboard", "players", "set", holder, obj, value] = parts.as_slice()
+        && let Ok(value) = value.parse::<i32>()
+    {
+        env.scores
+            .insert((holder.to_string(), obj.to_string()), value);
+    }
+}
+
+fn spend(env: &mut Env) -> Result<(), InterpError> {
+    if env.fuel == 0 {
+        return Err(InterpError::OutOfFuel);
+    }
+    env.fuel -= 1;
+    Ok(())
+}
+
+fn read(values: &[i32], value: Value) -> i32 {
+    values[value.0 as usize]
+}
+
+fn write(values: &mut [i32], result: Option<Value>, value: i32) {
+    if let Some(result) = result {
+        values[result.0 as usize] = value;
+    }
+}
+
+fn enter(blocks: &[Block], target: &BlockCall, values: &mut [i32]) -> usize {
+    let args: Vec<i32> = target.args.iter().map(|&a| read(values, a)).collect();
+    let block = &blocks[target.block.0 as usize];
+    for (param, &arg) in block.params.iter().zip(&args) {
+        values[param.0 as usize] = arg;
+    }
+    target.block.0 as usize
+}
+
+fn map_binop(op: BinOp) -> ArithOp {
+    match op {
+        BinOp::Add => ArithOp::Add,
+        BinOp::Sub => ArithOp::Sub,
+        BinOp::Mul => ArithOp::Mul,
+        BinOp::Div => ArithOp::Div,
+        BinOp::Rem => ArithOp::Rem,
+        BinOp::Min => ArithOp::Min,
+        BinOp::Max => ArithOp::Max,
+    }
+}
+
+fn compare(op: CmpOp, a: i32, b: i32) -> i32 {
+    let result = match op {
+        CmpOp::Eq => a == b,
+        CmpOp::Ne => a != b,
+        CmpOp::Lt => a < b,
+        CmpOp::Le => a <= b,
+        CmpOp::Gt => a > b,
+        CmpOp::Ge => a >= b,
+    };
+    i32::from(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    use scorch_sema::{FuncId, analyze};
+    use scorch_syntax::lexer;
+    use scorch_syntax::parser;
+    use scorch_syntax::span::FileId;
+
+    use super::*;
+    use crate::build::build_module;
+
+    fn compile_src(src: &str) -> Module {
+        let id = FileId(0);
+        let tokens = lexer::lex(id, src).expect("lex");
+        let mut next_id = 0u32;
+        let file = parser::parse_file(id, &tokens, &mut next_id).expect("parse");
+        let files = vec![file];
+        let sema = analyze(&files).expect("sema");
+        build_module(&files, &sema)
+    }
+
+    fn func_id(m: &Module, name: &str) -> FuncId {
+        let index = m
+            .funcs
+            .iter()
+            .position(|f| f.name == name)
+            .unwrap_or_else(|| panic!("no function `{name}`"));
+        FuncId(index as u32)
+    }
+
+    #[derive(Default)]
+    struct Spec {
+        calls: Vec<String>,
+        expects: Vec<(String, String, i32)>,
+        stubs: Vec<(String, bool)>,
+        error: bool,
+        sim_error: bool,
+    }
+
+    fn parse_spec(text: &str) -> Spec {
+        let mut spec = Spec::default();
+        for line in text.lines() {
+            let trimmed = line.trim();
+            let Some(rest) = trimmed.strip_prefix("// ") else {
+                continue;
+            };
+            if let Some(value) = rest.strip_prefix("call:") {
+                spec.calls.push(value.trim().to_string());
+            } else if let Some(value) = rest.strip_prefix("expect:") {
+                let parts: Vec<&str> = value.split_whitespace().collect();
+                assert_eq!(parts.len(), 4, "bad expect header: {trimmed}");
+                assert_eq!(parts[2], "=", "bad expect header: {trimmed}");
+                let n: i32 = parts[3].parse().expect("expect value");
+                spec.expects
+                    .push((parts[0].to_string(), parts[1].to_string(), n));
+            } else if let Some(value) = rest.strip_prefix("stub:") {
+                let (cond, flag) = value
+                    .rsplit_once('=')
+                    .unwrap_or_else(|| panic!("bad stub header: {trimmed}"));
+                let flag = match flag.trim() {
+                    "true" => true,
+                    "false" => false,
+                    other => panic!("bad stub value `{other}`: {trimmed}"),
+                };
+                spec.stubs.push((cond.trim().to_string(), flag));
+            } else if rest.starts_with("error:") {
+                spec.error = true;
+            } else if rest.starts_with("sim-error:") {
+                spec.sim_error = true;
+            }
+        }
+        spec
+    }
+
+    fn run_program(path: &Path) {
+        let text = fs::read_to_string(path).expect("read program");
+        let spec = parse_spec(&text);
+        if spec.error || spec.sim_error || spec.expects.is_empty() {
+            return;
+        }
+        let module = compile_src(&text);
+        let mut env = Env::new(10_000_000);
+        for (cond, flag) in &spec.stubs {
+            env.stubs.insert(cond.clone(), *flag);
+        }
+        for (index, func) in module.funcs.iter().enumerate() {
+            if func.load {
+                run_entry(&module, FuncId(index as u32), &mut env).unwrap_or_else(|err| {
+                    panic!("{}: load `{}` failed: {err:?}", path.display(), func.name)
+                });
+            }
+        }
+        for name in &spec.calls {
+            let fid = func_id(&module, name);
+            run_entry(&module, fid, &mut env)
+                .unwrap_or_else(|err| panic!("{}: call `{name}` failed: {err:?}", path.display()));
+        }
+        for (holder, obj, expected) in &spec.expects {
+            let actual = env.scores.get(&(holder.clone(), obj.clone())).copied();
+            assert_eq!(
+                actual,
+                Some(*expected),
+                "{}: expected {holder} {obj} = {expected}",
+                path.display()
+            );
+        }
+    }
+
+    #[test]
+    fn interp_e2e_programs() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("scorch-cli")
+            .join("tests")
+            .join("programs");
+        let mut files: Vec<PathBuf> = fs::read_dir(&dir)
+            .expect("read programs dir")
+            .map(|entry| entry.expect("dir entry").path())
+            .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("sco"))
+            .collect();
+        files.sort();
+        assert!(!files.is_empty(), "no programs in {}", dir.display());
+        for file in files {
+            run_program(&file);
+        }
+    }
+
+    #[test]
+    fn interp_floor_division() {
+        let src = r#"
+fn div(a: int, b: int) -> int {
+    return a / b;
+}
+fn rem(a: int, b: int) -> int {
+    return a % b;
+}
+"#;
+        let module = compile_src(src);
+        let div = func_id(&module, "div");
+        let rem = func_id(&module, "rem");
+        let mut env = Env::new(1_000);
+        assert_eq!(call(&module, div, &[-7, 2], &mut env), Ok(Some(-4)));
+        assert_eq!(call(&module, div, &[7, -2], &mut env), Ok(Some(-4)));
+        assert_eq!(call(&module, rem, &[-7, 2], &mut env), Ok(Some(1)));
+        assert_eq!(call(&module, rem, &[7, -2], &mut env), Ok(Some(-1)));
+    }
+
+    #[test]
+    fn interp_copy() {
+        use crate::ir::{Block, BlockCall, Inst, Value};
+        use crate::ir::{Function, InstKind, Module, Terminator};
+        use scorch_sema::Ty;
+        use scorch_syntax::span::{FileId, Span};
+
+        let span = Span {
+            file: FileId(0),
+            start: 0,
+            end: 0,
+        };
+        let module = Module {
+            funcs: vec![Function {
+                name: "copy".to_string(),
+                export: false,
+                tick: false,
+                load: false,
+                ret: Ty::Int,
+                value_types: vec![Ty::Int, Ty::Int],
+                blocks: vec![Block {
+                    params: vec![Value(0)],
+                    insts: vec![Inst {
+                        result: Some(Value(1)),
+                        kind: InstKind::Copy(Value(0)),
+                        span,
+                    }],
+                    term: Terminator::Jump(BlockCall {
+                        block: crate::ir::BlockId(1),
+                        args: vec![Value(1)],
+                    }),
+                }, Block {
+                    params: vec![Value(2)],
+                    insts: Vec::new(),
+                    term: Terminator::Return(Some(Value(2))),
+                }],
+            }],
+        };
+        // Keep value_types aligned with the block param Value(2).
+        let mut module = module;
+        module.funcs[0].value_types.push(Ty::Int);
+        let mut env = Env::new(100);
+        assert_eq!(call(&module, FuncId(0), &[42], &mut env), Ok(Some(42)));
+    }
+
+    #[test]
+    fn interp_out_of_fuel() {
+        let src = r#"
+fn spin() {
+    while true {
+    }
+}
+"#;
+        let module = compile_src(src);
+        let mut env = Env::new(100);
+        assert_eq!(
+            run_entry(&module, func_id(&module, "spin"), &mut env),
+            Err(InterpError::OutOfFuel)
+        );
+    }
+
+    #[test]
+    fn interp_unstubbed_test() {
+        let src = r#"
+fn f() -> bool {
+    return test("entity @s");
+}
+"#;
+        let module = compile_src(src);
+        let fid = func_id(&module, "f");
+        let mut env = Env::new(1_000);
+        assert_eq!(
+            run_entry(&module, fid, &mut env),
+            Err(InterpError::UnstubbedTest("entity @s".to_string()))
+        );
+        let mut env = Env::new(1_000);
+        env.stubs.insert("entity @s".to_string(), true);
+        assert_eq!(run_entry(&module, fid, &mut env), Ok(Some(1)));
+        let mut env = Env::new(1_000);
+        env.stubs.insert("entity @s".to_string(), false);
+        assert_eq!(run_entry(&module, fid, &mut env), Ok(Some(0)));
+    }
+}

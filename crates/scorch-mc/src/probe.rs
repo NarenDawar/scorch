@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use crate::McServer;
 
-const HOLDERS: [&str; 31] = [
+const HOLDERS: [&str; 49] = [
     "q1_a",
     "q1_b",
     "q1_c",
@@ -37,6 +37,24 @@ const HOLDERS: [&str; 31] = [
     "q11_add_ok",
     "q11_copy",
     "q11_copy_ok",
+    "q12_add",
+    "q12_rem",
+    "q12_zero",
+    "q12_zero_ran",
+    "q13_chain",
+    "q14_a",
+    "q14_b",
+    "q14_c",
+    "q14_x",
+    "q15_unless",
+    "q15_eq",
+    "q16_n",
+    "q16_m",
+    "q17_a",
+    "q17_b",
+    "q17_c",
+    "q17_d",
+    "q17_e",
 ];
 
 const GAMERULE: &str = "max_command_sequence_length";
@@ -59,6 +77,7 @@ pub fn run(server: &mut McServer, repo_root: &Path) -> io::Result<Vec<(String, S
 
     for function in [
         "div", "divzero", "addneg", "overflow", "store", "retrun", "unset",
+        "addmax", "removemax", "addzero", "matches_neg", "unless_eq",
     ] {
         cmd(server, &mut rows, &format!("function probe:{function}"))?;
     }
@@ -69,7 +88,21 @@ pub fn run(server: &mut McServer, repo_root: &Path) -> io::Result<Vec<(String, S
     cmd(server, &mut rows, &format!("gamerule {GAMERULE} 65536"))?;
 
     cmd(server, &mut rows, &format!("gamerule {GAMERULE} 10"))?;
-    for function in ["count_plain", "count_exec", "count_func", "count_comment"] {
+    for function in [
+        "count_plain",
+        "count_exec",
+        "count_func",
+        "count_comment",
+        "chain_if",
+        "unless_score",
+        "store_run",
+        "store_cond",
+        "fail_run",
+        "fail_chain2",
+        "fail_chain1",
+        "fail_store",
+        "ok_chain3",
+    ] {
         cmd(server, &mut rows, &format!("function probe:{function}"))?;
     }
     cmd(server, &mut rows, &format!("gamerule {GAMERULE} 65536"))?;
@@ -115,7 +148,7 @@ mod tests {
 
     #[test]
     fn holder_list_complete() {
-        assert_eq!(HOLDERS.len(), 31);
+        assert_eq!(HOLDERS.len(), 49);
         let unique: HashSet<&str> = HOLDERS.into_iter().collect();
         assert_eq!(unique.len(), HOLDERS.len());
     }

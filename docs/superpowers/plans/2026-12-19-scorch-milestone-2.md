@@ -10,6 +10,8 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-18-scorch-design.md` (§7 pipeline and cost model, §8 testing, §9 CLI, §10 benchmarks, §11 milestone 2). Measured game facts: `docs/semantics.md` (binding). Current codegen conventions: `docs/codegen.md`.
 
+> **Execution rulings (2026-12-19):** Task 4 shipped as inlining only. Loop rotation moved to Task 7 as codegen duplication of small loop-header functions at back-edge call sites (same command saving, no SSA repair). Full unrolling is dropped from milestone 2: it only fires on constant trip counts, which the benchmarks avoid by design. Task 6 also delivers a naive-layout optimizing back end (one function per block) so instruction selection is simulator-tested immediately; Task 7 adds the real layout, duplication, condition chains and peephole.
+
 ## Global Constraints
 
 - Target Minecraft Java **26.4.1**, data pack format **129**; `pack.mcmeta` unchanged from milestone 1.

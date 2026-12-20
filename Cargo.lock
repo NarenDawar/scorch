@@ -256,6 +256,7 @@ dependencies = [
  "clap",
  "scorch-codegen",
  "scorch-ir",
+ "scorch-opt",
  "scorch-sema",
  "scorch-sim",
  "scorch-syntax",
@@ -268,6 +269,7 @@ version = "0.1.0"
 dependencies = [
  "insta",
  "scorch-ir",
+ "scorch-opt",
  "scorch-sema",
  "scorch-syntax",
 ]
@@ -288,6 +290,16 @@ dependencies = [
  "scorch-cli",
  "scorch-sim",
  "tempfile",
+]
+
+[[package]]
+name = "scorch-opt"
+version = "0.1.0"
+dependencies = [
+ "insta",
+ "scorch-ir",
+ "scorch-sema",
+ "scorch-syntax",
 ]
 
 [[package]]

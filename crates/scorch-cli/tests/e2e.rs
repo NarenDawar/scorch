@@ -1,12 +1,13 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use scorch_cli::compile_dir;
+use scorch_cli::{OptLevel, compile_dir};
 use scorch_sim::SimError;
 use scorch_sim::machine::Machine;
 use scorch_sim::pack::load_pack;
 
 const CHAIN_LIMIT: u64 = 1_000;
+const LEVELS: [OptLevel; 3] = [OptLevel::O0, OptLevel::O1, OptLevel::O2];
 
 #[derive(Default)]
 struct Spec {
@@ -59,14 +60,14 @@ fn parse_spec(text: &str) -> Spec {
     spec
 }
 
-fn setup_pack(program: &Path, tmp: &Path) -> Result<PathBuf, String> {
+fn setup_pack(program: &Path, tmp: &Path, level: OptLevel) -> Result<PathBuf, String> {
     let src = tmp.join("src");
     fs::create_dir_all(&src).map_err(|err| err.to_string())?;
     let name = program
         .file_name()
         .ok_or_else(|| format!("program has no file name: {}", program.display()))?;
     fs::copy(program, src.join(name)).map_err(|err| err.to_string())?;
-    let (pack, _) = compile_dir(&src, "t")?;
+    let (pack, _) = compile_dir(&src, "t", level)?;
     let pack_dir = tmp.join("pack");
     pack.write_to(&pack_dir).map_err(|err| err.to_string())?;
     Ok(pack_dir)
@@ -75,66 +76,89 @@ fn setup_pack(program: &Path, tmp: &Path) -> Result<PathBuf, String> {
 fn run_program(path: &Path) {
     let text = fs::read_to_string(path).expect("read program");
     let spec = parse_spec(&text);
-    let tmp = tempfile::tempdir().unwrap();
-    let compiled = setup_pack(path, tmp.path());
+    let mut first_error: Option<String> = None;
 
-    if let Some(code) = &spec.error {
-        let err = match compiled {
-            Ok(_) => panic!("{}: expected compile error {code}, but compiled", path.display()),
-            Err(err) => err,
-        };
-        assert!(
-            err.contains(code),
-            "{}: expected diagnostic `{code}`, got:\n{err}",
-            path.display()
-        );
-        return;
-    }
+    for level in LEVELS {
+        let tmp = tempfile::tempdir().unwrap();
+        let compiled = setup_pack(path, tmp.path(), level);
 
-    let pack_dir = match compiled {
-        Ok(pack_dir) => pack_dir,
-        Err(err) => panic!("{}: compile failed:\n{err}", path.display()),
-    };
-    let pack = match load_pack(&pack_dir) {
-        Ok(pack) => pack,
-        Err(err) => panic!("{}: load_pack failed: {err:?}", path.display()),
-    };
-    let mut machine = Machine::new(pack);
-    machine.chain_limit = CHAIN_LIMIT;
-    for (cond, value) in &spec.stubs {
-        machine.stubs.insert(cond.clone(), *value);
-    }
-
-    let result = (|| -> Result<(), SimError> {
-        machine.run_tag("minecraft:load")?;
-        for name in &spec.calls {
-            machine.call(&format!("t:{name}"))?;
+        if let Some(code) = &spec.error {
+            let err = match compiled {
+                Ok(_) => panic!(
+                    "{}: expected compile error {code} at {level:?}, but compiled",
+                    path.display()
+                ),
+                Err(err) => err,
+            };
+            assert!(
+                err.contains(code),
+                "{}: expected diagnostic `{code}` at {level:?}, got:\n{err}",
+                path.display()
+            );
+            if let Some(first) = &first_error {
+                assert_eq!(
+                    first,
+                    &err,
+                    "{}: compile error differs at {level:?}",
+                    path.display()
+                );
+            } else {
+                first_error = Some(err);
+            }
+            continue;
         }
-        Ok(())
-    })();
 
-    if let Some(kind) = &spec.sim_error {
-        match (kind.as_str(), result) {
-            ("chain-limit", Err(SimError::ChainLimit { .. })) => {}
-            (_, other) => panic!(
-                "{}: expected sim-error `{kind}`, got {other:?}",
+        let pack_dir = match compiled {
+            Ok(pack_dir) => pack_dir,
+            Err(err) => panic!("{}: compile failed at {level:?}:\n{err}", path.display()),
+        };
+        let pack = match load_pack(&pack_dir) {
+            Ok(pack) => pack,
+            Err(err) => panic!(
+                "{}: load_pack failed at {level:?}: {err:?}",
                 path.display()
             ),
+        };
+        let mut machine = Machine::new(pack);
+        machine.chain_limit = CHAIN_LIMIT;
+        for (cond, value) in &spec.stubs {
+            machine.stubs.insert(cond.clone(), *value);
         }
-        return;
-    }
-    if let Err(err) = result {
-        panic!("{}: simulation failed: {err:?}", path.display());
-    }
 
-    for (holder, obj, expected) in &spec.expects {
-        let actual = machine.score(holder, obj);
-        assert_eq!(
-            actual,
-            Some(*expected),
-            "{}: expected {holder} {obj} = {expected}",
-            path.display()
-        );
+        let result = (|| -> Result<(), SimError> {
+            machine.run_tag("minecraft:load")?;
+            for name in &spec.calls {
+                machine.call(&format!("t:{name}"))?;
+            }
+            Ok(())
+        })();
+
+        if let Some(kind) = &spec.sim_error {
+            match (kind.as_str(), result) {
+                ("chain-limit", Err(SimError::ChainLimit { .. })) => {}
+                (_, other) => panic!(
+                    "{}: expected sim-error `{kind}` at {level:?}, got {other:?}",
+                    path.display()
+                ),
+            }
+            continue;
+        }
+        if let Err(err) = result {
+            panic!(
+                "{}: simulation failed at {level:?}: {err:?}",
+                path.display()
+            );
+        }
+
+        for (holder, obj, expected) in &spec.expects {
+            let actual = machine.score(holder, obj);
+            assert_eq!(
+                actual,
+                Some(*expected),
+                "{}: expected {holder} {obj} = {expected} at {level:?}",
+                path.display()
+            );
+        }
     }
 }
 
@@ -162,14 +186,29 @@ fn example_sum_squares() {
         .join("..")
         .join("examples")
         .join("sum_squares");
-    let (pack, _) = compile_dir(&src, "t").expect("sum_squares compiles");
-    let tmp = tempfile::tempdir().unwrap();
-    let pack_dir = tmp.path().join("pack");
-    pack.write_to(&pack_dir).unwrap();
-    let loaded = load_pack(&pack_dir).unwrap();
-    let mut machine = Machine::new(loaded);
-    machine.chain_limit = CHAIN_LIMIT;
-    machine.run_tag("minecraft:load").expect("load tag");
-    machine.call("t:main").expect("main");
-    assert_eq!(machine.score("#result", "test"), Some(285));
+    let mut counts = Vec::new();
+    for level in LEVELS {
+        let (pack, _) = compile_dir(&src, "t", level).expect("sum_squares compiles");
+        let tmp = tempfile::tempdir().unwrap();
+        let pack_dir = tmp.path().join("pack");
+        pack.write_to(&pack_dir).unwrap();
+        let loaded = load_pack(&pack_dir).unwrap();
+        let mut machine = Machine::new(loaded);
+        machine.chain_limit = CHAIN_LIMIT;
+        machine.run_tag("minecraft:load").expect("load tag");
+        let stats = machine.call("t:main").expect("main");
+        assert_eq!(machine.score("#result", "test"), Some(285), "{level:?}");
+        counts.push(stats.commands);
+    }
+    println!(
+        "sum_squares commands: O0={}, O1={}, O2={}",
+        counts[0], counts[1], counts[2]
+    );
+    assert!(
+        counts[2] <= counts[1] && counts[1] <= counts[0],
+        "expected commands(O2) <= commands(O1) <= commands(O0), got O0={}, O1={}, O2={}",
+        counts[0],
+        counts[1],
+        counts[2]
+    );
 }

@@ -657,14 +657,7 @@ impl<'a> Builder<'a> {
         if reachable.iter().all(|&r| r) {
             return;
         }
-        let mut map = vec![None; count];
-        let mut next = 0u32;
-        for (old, &keep) in reachable.iter().enumerate() {
-            if keep {
-                map[old] = Some(next);
-                next += 1;
-            }
-        }
+        let map = crate::cfg_utils::dense_map(&reachable);
         let old_blocks = std::mem::take(&mut self.blocks);
         self.blocks = old_blocks
             .into_iter()
@@ -726,7 +719,7 @@ impl<'a> Builder<'a> {
                             *b = new;
                         }
                     }
-                    InstKind::Neg(value) | InstKind::Not(value) => {
+                    InstKind::Neg(value) | InstKind::Not(value) | InstKind::Copy(value) => {
                         if *value == old {
                             *value = new;
                         }

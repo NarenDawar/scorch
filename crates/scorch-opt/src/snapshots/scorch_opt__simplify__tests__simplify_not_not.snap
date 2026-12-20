@@ -1,0 +1,10 @@
+---
+source: crates/scorch-opt/src/simplify.rs
+assertion_line: 335
+expression: "simplify_after(\"fn f(b: bool) -> bool { return !(!b); }\")"
+---
+fn f(v0: bool) -> bool
+b0(v0: bool):
+  v1 = not v0
+  v2 = not v1
+  ret v0

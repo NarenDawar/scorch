@@ -1,0 +1,29 @@
+---
+source: crates/scorch-opt/src/dce.rs
+assertion_line: 170
+expression: "before_after(&before, &after)"
+---
+=== before ===
+fn impure() -> int
+b0():
+  v0 = iconst 1
+  score_store "#a" "o", v0
+  v1 = iconst 2
+  ret v1
+
+fn f() -> unit
+b0():
+  v0 = call f0()
+  ret
+=== after ===
+fn impure() -> int
+b0():
+  v0 = iconst 1
+  score_store "#a" "o", v0
+  v1 = iconst 2
+  ret v1
+
+fn f() -> unit
+b0():
+  v0 = call f0()
+  ret

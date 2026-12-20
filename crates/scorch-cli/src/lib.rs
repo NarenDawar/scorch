@@ -10,11 +10,33 @@ use scorch_syntax::lexer::lex;
 use scorch_syntax::parser::parse_file;
 use scorch_syntax::span::{SourceMap, Span};
 
-pub fn compile_dir(src: &Path, ns: &str) -> Result<(Datapack, SourceMap), String> {
+pub use scorch_opt::OptLevel;
+
+pub mod bench;
+pub mod explain;
+
+pub fn compile_dir(
+    src: &Path,
+    ns: &str,
+    level: OptLevel,
+) -> Result<(Datapack, SourceMap), String> {
     if !valid_namespace(ns) {
         return Err(namespace_error(ns));
     }
 
+    let (mut module, map) = lower_and_check(src)?;
+    if level != OptLevel::O0 {
+        scorch_opt::optimize(&mut module, level);
+        if let Err(err) = verify(&module) {
+            panic_verify(&module, &err);
+        }
+    }
+
+    let pack = build_pack(ns, &module, &map, level);
+    Ok((pack, map))
+}
+
+pub fn lower_and_check(src: &Path) -> Result<(scorch_ir::Module, SourceMap), String> {
     let files = source_files(src)?;
     let mut map = SourceMap::default();
     for path in files {
@@ -45,15 +67,17 @@ pub fn compile_dir(src: &Path, ns: &str) -> Result<(Datapack, SourceMap), String
     };
     let module = build_module(&asts, &sema);
     if let Err(err) = verify(&module) {
-        let mut text = String::new();
-        for func in &module.funcs {
-            text.push_str(&print_function(func));
-        }
-        panic!("IR verification failed: {err}\n{text}");
+        panic_verify(&module, &err);
     }
+    Ok((module, map))
+}
 
-    let pack = build_pack(ns, &module, &map);
-    Ok((pack, map))
+fn panic_verify(module: &scorch_ir::Module, err: &str) -> ! {
+    let mut text = String::new();
+    for func in &module.funcs {
+        text.push_str(&print_function(func));
+    }
+    panic!("IR verification failed: {err}\n{text}");
 }
 
 fn source_files(src: &Path) -> Result<Vec<PathBuf>, String> {

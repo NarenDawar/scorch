@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 scorch-ir = { path = "../scorch-ir" }
+scorch-opt = { path = "../scorch-opt" }
 scorch-sema = { path = "../scorch-sema" }
 scorch-syntax = { path = "../scorch-syntax" }
 

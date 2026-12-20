@@ -1,0 +1,23 @@
+---
+source: crates/scorch-opt/src/thread.rs
+assertion_line: 845
+expression: "before_after(&print_module(&before), &print_module(&after))"
+---
+=== before ===
+fn f(v0: bool) -> bool
+b0(v0: bool):
+  br v0, b1(v0), b1(v0)
+b1(v1: bool):
+  br v1, b2(v1), b3(v1)
+b2(v2: bool):
+  ret v2
+b3(v3: bool):
+  ret v3
+=== after ===
+fn f(v0: bool) -> bool
+b0(v0: bool):
+  br v0, b1(v0), b2(v0)
+b1(v2: bool):
+  ret v2
+b2(v3: bool):
+  ret v3

@@ -1,0 +1,415 @@
+struct Rng(u64);
+
+impl Rng {
+    fn new(seed: u64) -> Self {
+        Self(seed.wrapping_add(0x9E37_79B9_7F4A_7C15) | 1)
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.0 = x;
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    fn below(&mut self, n: u32) -> u32 {
+        (self.next_u64() % u64::from(n)) as u32
+    }
+
+    fn chance(&mut self, n: u32) -> bool {
+        self.below(n) == 0
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Int,
+    Bool,
+}
+
+struct Var {
+    name: String,
+    kind: Kind,
+    assignable: bool,
+}
+
+struct Gen {
+    rng: Rng,
+    next_local: u32,
+    func_params: Vec<usize>,
+    callable: Vec<usize>,
+    scopes: Vec<Vec<Var>>,
+    loop_depth: u32,
+    current_ret: bool,
+}
+
+const HOLDERS: [&str; 5] = ["#a", "#b", "#c", "#d", "#e"];
+const COMPARE: [&str; 6] = ["==", "!=", "<", "<=", ">", ">="];
+const ARITH: [&str; 5] = ["+", "-", "*", "/", "%"];
+const ASSIGN_OPS: [&str; 6] = ["=", "+=", "-=", "*=", "/=", "%="];
+
+pub fn generate(seed: u64) -> String {
+    let mut g = Gen {
+        rng: Rng::new(seed),
+        next_local: 0,
+        func_params: Vec::new(),
+        callable: Vec::new(),
+        scopes: Vec::new(),
+        loop_depth: 0,
+        current_ret: false,
+    };
+    let n = 1 + g.rng.below(4) as usize;
+    g.func_params = (0..n).map(|_| g.rng.below(4) as usize).collect();
+
+    let mut out = String::new();
+    out.push_str(&format!("// generated random program, seed {seed}\n"));
+    out.push_str("#[load]\nfn init() {\n    run \"scoreboard objectives add g dummy\";\n}\n\n");
+
+    for i in 0..n {
+        let params: Vec<String> = (0..g.func_params[i]).map(|p| format!("p{p}")).collect();
+        let parts: Vec<String> = params.iter().map(|p| format!("{p}: int")).collect();
+        let params_sig = format!("fn h{i}({}) -> int", parts.join(", "));
+        g.callable = (i + 1..n).collect();
+        g.current_ret = true;
+        g.loop_depth = 0;
+        g.scopes.clear();
+        g.scopes.push(Vec::new());
+        for name in &params {
+            g.scopes[0].push(Var {
+                name: name.clone(),
+                kind: Kind::Int,
+                assignable: false,
+            });
+        }
+        let prelude = g.local_prelude();
+        let (body, diverged) = g.gen_block(2, 0, &prelude);
+        let body = if diverged {
+            body
+        } else {
+            let return_line = format!("    return {};\n", g.int_expr(2));
+            insert_before_closing_brace(body, &return_line)
+        };
+        out.push_str(&format!("{params_sig} {body}\n"));
+    }
+
+    g.callable = (0..n).collect();
+    g.current_ret = false;
+    g.loop_depth = 0;
+    g.scopes.clear();
+    g.scopes.push(Vec::new());
+    let mut prelude = g.local_prelude();
+    for func in 0..n {
+        let argc = g.func_params[func];
+        let args: Vec<String> = (0..argc).map(|_| g.int_expr(1)).collect();
+        prelude.push(format!("h{func}({});", args.join(", ")));
+    }
+    let (body, _) = g.gen_block(2, 0, &prelude);
+    out.push_str(&format!("export fn main() {body}"));
+    out
+}
+
+fn insert_before_closing_brace(mut body: String, line: &str) -> String {
+    if let Some(idx) = body.rfind('}') {
+        body.insert_str(idx, line);
+    } else {
+        body.push_str(line);
+    }
+    body
+}
+
+impl Gen {
+    fn fresh(&mut self, prefix: &str) -> String {
+        let id = self.next_local;
+        self.next_local += 1;
+        format!("{prefix}{id}")
+    }
+
+    fn add_var(&mut self, name: String, kind: Kind, assignable: bool) {
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.push(Var {
+                name,
+                kind,
+                assignable,
+            });
+        }
+    }
+
+    fn vars(&self, kind: Kind, assignable: bool) -> Vec<String> {
+        self.scopes
+            .iter()
+            .rev()
+            .flat_map(|scope| scope.iter().rev())
+            .filter(|v| v.kind == kind && (!assignable || v.assignable))
+            .map(|v| v.name.clone())
+            .collect()
+    }
+
+    fn pick_below(&mut self, n: usize) -> usize {
+        self.rng.below(n as u32) as usize
+    }
+
+    fn local_prelude(&mut self) -> Vec<String> {
+        let mut lines = Vec::new();
+        let count = 1 + self.rng.below(3);
+        for _ in 0..count {
+            let init = self.int_expr(1);
+            let name = self.fresh("v");
+            lines.push(format!("var {name} = {init};"));
+            self.add_var(name, Kind::Int, true);
+        }
+        if self.rng.chance(2) {
+            let init = self.bool_atom();
+            let name = self.fresh("b");
+            lines.push(format!("var {name} = {init};"));
+            self.add_var(name, Kind::Bool, true);
+        }
+        lines
+    }
+
+    fn gen_block(&mut self, depth: u32, ind: usize, prelude: &[String]) -> (String, bool) {
+        let mut out = String::from("{\n");
+        let line_pad = "    ".repeat(ind + 1);
+        self.scopes.push(Vec::new());
+        for line in prelude {
+            out.push_str(&line_pad);
+            out.push_str(line);
+            out.push('\n');
+        }
+        let count = 1 + self.rng.below(4);
+        let mut diverged = false;
+        for _ in 0..count {
+            if diverged {
+                break;
+            }
+            let (text, div) = self.gen_stmt(depth, ind + 1);
+            out.push_str(&text);
+            diverged = div;
+        }
+        self.scopes.pop();
+        out.push_str(&"    ".repeat(ind));
+        out.push_str("}\n");
+        (out, diverged)
+    }
+
+    fn gen_stmt(&mut self, depth: u32, ind: usize) -> (String, bool) {
+        let pad = "    ".repeat(ind);
+        if self.loop_depth > 0 && self.rng.chance(9) {
+            let kw = if self.rng.chance(2) {
+                "break"
+            } else {
+                "continue"
+            };
+            return (format!("{pad}{kw};\n"), true);
+        }
+        if self.rng.chance(14) {
+            let text = if self.current_ret {
+                format!("{pad}return {};\n", self.int_expr(2))
+            } else {
+                format!("{pad}return;\n")
+            };
+            return (text, true);
+        }
+        if depth > 0 {
+            match self.rng.below(10) {
+                0..=2 => return self.gen_if(depth, ind),
+                3..=4 => return self.gen_while(depth, ind),
+                5 => return self.gen_for(depth, ind),
+                _ => {}
+            }
+        }
+        (self.gen_simple(ind), false)
+    }
+
+    fn gen_if(&mut self, depth: u32, ind: usize) -> (String, bool) {
+        let pad = "    ".repeat(ind);
+        let cond = self.bool_expr(2);
+        let (then_text, then_div) = self.gen_block(depth - 1, ind, &[]);
+        let mut out = format!("{pad}if {cond} {then_text}");
+        let mut diverged = false;
+        if self.rng.chance(2) {
+            let (else_text, else_div) = self.gen_block(depth - 1, ind, &[]);
+            out.push_str(&format!("{pad}else {else_text}"));
+            diverged = then_div && else_div;
+        }
+        (out, diverged)
+    }
+
+    fn gen_while(&mut self, depth: u32, ind: usize) -> (String, bool) {
+        let pad = "    ".repeat(ind);
+        let bound = self.rng.below(9);
+        let counter = self.fresh("w");
+        let mut out = format!("{pad}var {counter} = 0;\n");
+        self.add_var(counter.clone(), Kind::Int, false);
+        self.loop_depth += 1;
+        let prelude = [format!("{counter} += 1;")];
+        let (body, _) = self.gen_block(depth - 1, ind, &prelude);
+        self.loop_depth -= 1;
+        out.push_str(&format!("{pad}while {counter} < {bound} {body}"));
+        (out, false)
+    }
+
+    fn gen_for(&mut self, depth: u32, ind: usize) -> (String, bool) {
+        let pad = "    ".repeat(ind);
+        let bound = self.rng.below(9);
+        let var = self.fresh("i");
+        self.scopes.push(Vec::new());
+        self.add_var(var.clone(), Kind::Int, false);
+        self.loop_depth += 1;
+        let (body, _) = self.gen_block(depth - 1, ind, &[]);
+        self.loop_depth -= 1;
+        self.scopes.pop();
+        (format!("{pad}for {var} in 0..{bound} {body}"), false)
+    }
+
+    fn gen_simple(&mut self, ind: usize) -> String {
+        let pad = "    ".repeat(ind);
+        match self.rng.below(6) {
+            0 | 1 => {
+                let vars = self.vars(Kind::Int, true);
+                if !vars.is_empty() {
+                    let target = vars[self.pick_below(vars.len())].clone();
+                    let op = ASSIGN_OPS[self.pick_below(ASSIGN_OPS.len())];
+                    let expr = self.int_expr(2);
+                    return format!("{pad}{target} {op} {expr};\n");
+                }
+                self.score_write(ind)
+            }
+            2 => {
+                let vars = self.vars(Kind::Bool, true);
+                if !vars.is_empty() {
+                    let target = vars[self.pick_below(vars.len())].clone();
+                    let expr = self.bool_expr(2);
+                    return format!("{pad}{target} = {expr};\n");
+                }
+                self.score_write(ind)
+            }
+            3 if !self.callable.is_empty() => {
+                let call = self.call_expr(1);
+                format!("{pad}{call};\n")
+            }
+            _ => self.score_write(ind),
+        }
+    }
+
+    fn score_write(&mut self, ind: usize) -> String {
+        let pad = "    ".repeat(ind);
+        let holder = HOLDERS[self.pick_below(HOLDERS.len())];
+        let op = if self.rng.chance(3) {
+            ASSIGN_OPS[self.pick_below(ASSIGN_OPS.len())]
+        } else {
+            "="
+        };
+        let expr = self.int_expr(2);
+        format!("{pad}score(\"{holder}\", \"g\") {op} {expr};\n")
+    }
+
+    fn int_atom(&mut self) -> String {
+        let literals = [
+            "0",
+            "1",
+            "(-1)",
+            "2147483647",
+            "(-2147483648)",
+            "2",
+            "7",
+            "(-5)",
+        ];
+        match self.rng.below(8) {
+            0..=3 => literals[self.pick_below(literals.len())].to_string(),
+            4 | 5 => {
+                let vars = self.vars(Kind::Int, false);
+                if vars.is_empty() {
+                    literals[self.pick_below(literals.len())].to_string()
+                } else {
+                    vars[self.pick_below(vars.len())].clone()
+                }
+            }
+            _ => {
+                let holder = HOLDERS[self.pick_below(HOLDERS.len())];
+                format!("score(\"{holder}\", \"g\")")
+            }
+        }
+    }
+
+    fn divisor(&mut self, depth: u32) -> String {
+        match self.rng.below(4) {
+            0 => "0".to_string(),
+            1 => "(-1)".to_string(),
+            2 => "1".to_string(),
+            _ => self.int_expr(depth),
+        }
+    }
+
+    fn int_expr(&mut self, depth: u32) -> String {
+        if depth == 0 || self.rng.chance(3) {
+            return self.int_atom();
+        }
+        match self.rng.below(12) {
+            0 => format!("(-{})", self.int_expr(depth - 1)),
+            1 => format!("min({}, {})", self.int_expr(depth - 1), self.int_expr(depth - 1)),
+            2 => format!("max({}, {})", self.int_expr(depth - 1), self.int_expr(depth - 1)),
+            3 if !self.callable.is_empty() => self.call_expr(depth - 1),
+            4..=9 => {
+                let op = self.pick_below(ARITH.len());
+                let sym = ARITH[op];
+                let lhs = self.int_expr(depth - 1);
+                let rhs = if op >= 3 {
+                    self.divisor(depth - 1)
+                } else {
+                    self.int_expr(depth - 1)
+                };
+                format!("({lhs} {sym} {rhs})")
+            }
+            _ => self.int_atom(),
+        }
+    }
+
+    fn call_expr(&mut self, depth: u32) -> String {
+        let idx = self.pick_below(self.callable.len());
+        let func = self.callable[idx];
+        let argc = self.func_params[func];
+        let args: Vec<String> = (0..argc).map(|_| self.int_expr(depth)).collect();
+        format!("h{func}({})", args.join(", "))
+    }
+
+    fn comparison(&mut self, depth: u32) -> String {
+        let op = COMPARE[self.pick_below(COMPARE.len())];
+        let lhs = self.int_expr(depth);
+        let rhs = self.int_expr(depth);
+        format!("({lhs} {op} {rhs})")
+    }
+
+    fn bool_atom(&mut self) -> String {
+        match self.rng.below(5) {
+            0 => "true".to_string(),
+            1 => "false".to_string(),
+            2 => {
+                let vars = self.vars(Kind::Bool, false);
+                if vars.is_empty() {
+                    self.comparison(1)
+                } else {
+                    vars[self.pick_below(vars.len())].clone()
+                }
+            }
+            _ => self.comparison(1),
+        }
+    }
+
+    fn bool_expr(&mut self, depth: u32) -> String {
+        if depth == 0 || self.rng.chance(3) {
+            return self.bool_atom();
+        }
+        match self.rng.below(8) {
+            0 => format!("(!({}))", self.bool_expr(depth - 1)),
+            1..=3 => {
+                let op = if self.rng.chance(2) { "&&" } else { "||" };
+                let lhs = self.bool_expr(depth - 1);
+                let rhs = self.bool_expr(depth - 1);
+                format!("({lhs} {op} {rhs})")
+            }
+            _ => self.bool_atom(),
+        }
+    }
+}

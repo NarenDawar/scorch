@@ -1,0 +1,191 @@
+---
+source: crates/scorch-opt/src/simplify.rs
+assertion_line: 216
+expression: "before_after(&before, &after)"
+---
+=== before ===
+fn add_zero(v0: int) -> int
+b0(v0: int):
+  v1 = iconst 0
+  v2 = add v0, v1
+  v3 = iconst 0
+  v4 = add v3, v0
+  v5 = add v2, v4
+  v6 = iconst 0
+  v7 = sub v0, v6
+  v8 = add v5, v7
+  ret v8
+
+fn mul_one(v0: int) -> int
+b0(v0: int):
+  v1 = iconst 1
+  v2 = mul v0, v1
+  v3 = iconst 1
+  v4 = mul v3, v0
+  v5 = add v2, v4
+  v6 = iconst 1
+  v7 = div v0, v6
+  v8 = add v5, v7
+  ret v8
+
+fn zero_ops(v0: int) -> int
+b0(v0: int):
+  v1 = sub v0, v0
+  v2 = iconst 0
+  v3 = mul v0, v2
+  v4 = add v1, v3
+  v5 = iconst 0
+  v6 = mul v5, v0
+  v7 = add v4, v6
+  v8 = iconst 1
+  v9 = rem v0, v8
+  v10 = add v7, v9
+  ret v10
+
+fn div_neg_one(v0: int) -> int
+b0(v0: int):
+  v1 = iconst -1
+  v2 = div v0, v1
+  ret v2
+
+fn minmax(v0: int) -> int
+b0(v0: int):
+  v1 = min v0, v0
+  v2 = max v0, v0
+  v3 = add v1, v2
+  ret v3
+
+fn double_neg(v0: int) -> int
+b0(v0: int):
+  v1 = neg v0
+  v2 = neg v1
+  ret v2
+
+fn double_not(v0: bool) -> bool
+b0(v0: bool):
+  v1 = not v0
+  v2 = not v1
+  ret v2
+
+fn self_cmp(v0: int) -> bool
+b0(v0: int):
+  v1 = eq v0, v0
+  br v1, b1(), b2(v1)
+b1():
+  v4 = le v0, v0
+  jump b2(v4)
+b2(v2: bool):
+  br v2, b3(), b4(v2)
+b3():
+  v7 = ge v0, v0
+  jump b4(v7)
+b4(v5: bool):
+  br v5, b5(), b6(v5)
+b5():
+  v10 = ne v0, v0
+  jump b6(v10)
+b6(v8: bool):
+  br v8, b7(), b8(v8)
+b7():
+  v13 = lt v0, v0
+  jump b8(v13)
+b8(v11: bool):
+  br v11, b9(), b10(v11)
+b9():
+  v16 = gt v0, v0
+  jump b10(v16)
+b10(v14: bool):
+  ret v14
+=== after ===
+fn add_zero(v0: int) -> int
+b0(v0: int):
+  v1 = iconst 0
+  v2 = add v0, v1
+  v3 = iconst 0
+  v4 = add v3, v0
+  v5 = add v0, v0
+  v6 = iconst 0
+  v7 = sub v0, v6
+  v8 = add v5, v0
+  ret v8
+
+fn mul_one(v0: int) -> int
+b0(v0: int):
+  v1 = iconst 1
+  v2 = mul v0, v1
+  v3 = iconst 1
+  v4 = mul v3, v0
+  v5 = add v0, v0
+  v6 = iconst 1
+  v7 = div v0, v6
+  v8 = add v5, v0
+  ret v8
+
+fn zero_ops(v0: int) -> int
+b0(v0: int):
+  v1 = iconst 0
+  v2 = iconst 0
+  v3 = iconst 0
+  v4 = add v1, v3
+  v5 = iconst 0
+  v6 = iconst 0
+  v7 = add v1, v6
+  v8 = iconst 1
+  v9 = iconst 0
+  v10 = add v1, v9
+  ret v1
+
+fn div_neg_one(v0: int) -> int
+b0(v0: int):
+  v1 = iconst -1
+  v2 = neg v0
+  ret v2
+
+fn minmax(v0: int) -> int
+b0(v0: int):
+  v1 = min v0, v0
+  v2 = max v0, v0
+  v3 = add v0, v0
+  ret v3
+
+fn double_neg(v0: int) -> int
+b0(v0: int):
+  v1 = neg v0
+  v2 = neg v1
+  ret v0
+
+fn double_not(v0: bool) -> bool
+b0(v0: bool):
+  v1 = not v0
+  v2 = not v1
+  ret v0
+
+fn self_cmp(v0: int) -> bool
+b0(v0: int):
+  v1 = iconst 1
+  br v1, b1(), b2(v1)
+b1():
+  v4 = iconst 1
+  jump b2(v4)
+b2(v2: bool):
+  br v2, b3(), b4(v2)
+b3():
+  v7 = iconst 1
+  jump b4(v7)
+b4(v5: bool):
+  br v5, b5(), b6(v5)
+b5():
+  v10 = iconst 0
+  jump b6(v10)
+b6(v8: bool):
+  br v8, b7(), b8(v8)
+b7():
+  v13 = iconst 0
+  jump b8(v13)
+b8(v11: bool):
+  br v11, b9(), b10(v11)
+b9():
+  v16 = iconst 0
+  jump b10(v16)
+b10(v14: bool):
+  ret v14

@@ -1,0 +1,9 @@
+---
+source: crates/scorch-opt/src/simplify.rs
+assertion_line: 321
+expression: "simplify_after(\"fn f(x: int) -> int { return max(x, x); }\")"
+---
+fn f(v0: int) -> int
+b0(v0: int):
+  v1 = max v0, v0
+  ret v0

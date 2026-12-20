@@ -47,7 +47,7 @@ fn bad_namespace_rejected() {
     let tmp = tempfile::tempdir().unwrap();
     let src = tmp.path().join("src");
     write_src(&src, "main.sco", "export fn main() {}\n");
-    let err = match scorch_cli::compile_dir(&src, "Bad") {
+    let err = match scorch_cli::compile_dir(&src, "Bad", scorch_cli::OptLevel::O0) {
         Ok(_) => panic!("expected namespace error"),
         Err(err) => err,
     };
@@ -187,20 +187,7 @@ fn opt_levels() {
     let src = tmp.path().join("src");
     write_src(&src, "main.sco", "export fn main() {}\n");
     let out = tmp.path().join("pack");
-    let ok = scorch()
-        .arg("build")
-        .arg(&src)
-        .arg("-o")
-        .arg(&out)
-        .arg("-O0")
-        .output()
-        .unwrap();
-    assert!(
-        ok.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&ok.stderr)
-    );
-    for level in ["-O1", "-O2"] {
+    for level in ["-O0", "-O1", "-O2"] {
         let output = scorch()
             .arg("build")
             .arg(&src)
@@ -209,10 +196,188 @@ fn opt_levels() {
             .arg(level)
             .output()
             .unwrap();
-        assert_eq!(output.status.code(), Some(2), "{level}");
         assert!(
-            String::from_utf8_lossy(&output.stderr).contains("not yet implemented"),
-            "{level}"
+            output.status.success(),
+            "{level}: stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
         );
     }
+}
+
+fn collect_mcfunction(dir: &Path, out: &mut Vec<String>) {
+    if !dir.is_dir() {
+        return;
+    }
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            collect_mcfunction(&path, out);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("mcfunction") {
+            out.push(fs::read_to_string(path).unwrap());
+        }
+    }
+}
+
+#[test]
+fn build_default_is_o2() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("examples")
+        .join("sum_squares");
+    let out = tmp.path().join("pack");
+    let output = scorch()
+        .arg("build")
+        .arg(&src)
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut texts = Vec::new();
+    collect_mcfunction(
+        &out.join("data").join("sum_squares").join("function"),
+        &mut texts,
+    );
+    assert!(!texts.is_empty());
+    let mut saw_register = false;
+    for text in &texts {
+        for token in text.split_whitespace() {
+            if token.starts_with("$f") && token.contains(".v") {
+                panic!("O2 build still has SSA value holder `{token}`:\n{text}");
+            }
+            if token.starts_with("$f") && token.contains(".r") {
+                saw_register = true;
+            }
+        }
+    }
+    assert!(
+        saw_register,
+        "expected `$f<id>.r<k>` registers in O2 output"
+    );
+}
+
+#[test]
+fn run_set_presets_score() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("src");
+    write_src(
+        &src,
+        "main.sco",
+        "#[load]\nfn init() { run \"scoreboard objectives add x dummy\"; }\nexport fn main() -> int { return score(\"#in\", \"x\") * 2; }\n",
+    );
+    let output = scorch()
+        .arg("run")
+        .arg(&src)
+        .arg("main")
+        .arg("--ns")
+        .arg("demo")
+        .arg("--set")
+        .arg("#in x=21")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("result: 42"), "{stdout}");
+}
+
+#[test]
+fn bad_opt_level_exits_2() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("src");
+    write_src(&src, "main.sco", "export fn main() {}\n");
+    for cmd in ["build", "run"] {
+        let mut c = scorch();
+        c.arg(cmd).arg(&src);
+        if cmd == "build" {
+            c.arg("-o").arg(tmp.path().join("pack"));
+        } else {
+            c.arg("main");
+        }
+        let output = c.arg("-O3").output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{cmd}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("unknown optimization level -O3"),
+            "{cmd}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn bench_all_outputs_match() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("bench");
+    let rows = scorch_cli::bench::run_bench(&dir).expect("benchmarks pass");
+    assert_eq!(rows.len(), 7, "expected 7 benchmarks");
+    for row in &rows {
+        assert!(
+            row.o2 < row.o0,
+            "{}: O2 commands {} not less than O0 commands {}",
+            row.name,
+            row.o2,
+            row.o0
+        );
+    }
+    println!("name | ref | O0 | O2 | O2/ref | ref files/lines | O2 files/lines");
+    for row in &rows {
+        let ratio = if row.ref_cmds == 0 {
+            "inf".to_string()
+        } else {
+            format!("{:.2}", row.o2 as f64 / row.ref_cmds as f64)
+        };
+        println!(
+            "{} | {} | {} | {} | {} | {}/{} | {}/{}",
+            row.name,
+            row.ref_cmds,
+            row.o0,
+            row.o2,
+            ratio,
+            row.ref_files,
+            row.ref_lines,
+            row.o2_files,
+            row.o2_lines
+        );
+    }
+}
+
+#[test]
+fn explain_shows_passes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("src");
+    write_src(
+        &src,
+        "main.sco",
+        "export fn main() {\n    if 1 > 2 {\n        score(\"#a\", \"res\") = 1;\n    }\n}\n",
+    );
+    let output = scorch()
+        .arg("explain")
+        .arg(&src)
+        .arg("main")
+        .arg("--ns")
+        .arg("demo")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("== source =="), "{stdout}");
+    assert!(stdout.contains("== ir =="), "{stdout}");
+    assert!(stdout.contains("== after sccp =="), "{stdout}");
+    assert!(stdout.contains("== files =="), "{stdout}");
+    assert!(stdout.contains("static cost"), "{stdout}");
 }

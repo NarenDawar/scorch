@@ -4,6 +4,7 @@ use scorch_syntax::ast::{self, ExprId};
 use scorch_syntax::diag::Diagnostic;
 use scorch_syntax::span::Span;
 
+pub mod arith;
 mod callgraph;
 mod check;
 
