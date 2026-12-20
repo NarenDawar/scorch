@@ -113,57 +113,66 @@ fn is_temp(t: &str) -> bool {
         && rest.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn commutative_swap(window: &[String]) -> Option<[String; 3]> {
-    if window.len() != 4 {
+/// `X op= Y` (commutative op) followed, possibly after unrelated scoreboard
+/// commands, by a swap of X and Y through a dead temp T (either copy order).
+/// Returns the index of the swap's first line and the 3-line replacement
+/// `T = X; X = Y; Y op= T`, which goes where the swap was; the op line is dropped.
+fn commutative_swap_at(lines: &[String], i: usize) -> Option<(usize, [String; 3])> {
+    let [x, obj, op, y, y_obj] = operation_tokens(&lines[i])?;
+    if !matches!(op, "+=" | "*=" | "<" | ">") || obj != y_obj || x == y {
         return None;
     }
-    let [op1, op2, op3, op4] = [
-        operation_tokens(&window[0])?,
-        operation_tokens(&window[1])?,
-        operation_tokens(&window[2])?,
-        operation_tokens(&window[3])?,
-    ];
-    let [x, obj, op, y, y_obj] = op1;
-    if !matches!(op, "+=" | "*=" | "<" | ">") || obj != y_obj {
-        return None;
+    let mut s = i + 1;
+    loop {
+        let line = lines.get(s)?;
+        if let Some([t, t_obj, "=", src, src_obj]) = operation_tokens(line)
+            && is_temp(t)
+            && t_obj == obj
+            && src_obj == obj
+            && (src == x || src == y)
+        {
+            let (first, second) = if src == x { (x, y) } else { (y, x) };
+            let copy = |dst: &str, from: &str| {
+                format!("scoreboard players operation {dst} {obj} = {from} {obj}")
+            };
+            let swap = lines.get(s + 1..s + 3)?;
+            if swap[0] != copy(first, second) || swap[1] != copy(second, t) {
+                return None;
+            }
+            return Some((
+                s,
+                [
+                    copy(t, x),
+                    copy(x, y),
+                    format!("scoreboard players operation {y} {obj} {op} {t} {obj}"),
+                ],
+            ));
+        }
+        let unrelated = is_comment(line)
+            || (line.starts_with("scoreboard players ")
+                && !line
+                    .split_whitespace()
+                    .any(|tok| tok == x || tok == y || is_temp(tok)));
+        if !unrelated {
+            return None;
+        }
+        s += 1;
     }
-    let [t, t_obj, eq2, x2, x_obj2] = op2;
-    if eq2 != "=" || t_obj != obj || x2 != x || x_obj2 != obj || !is_temp(t) {
-        return None;
-    }
-    let [x3, obj3, eq3, y3, y_obj3] = op3;
-    if eq3 != "=" || x3 != x || obj3 != obj || y3 != y || y_obj3 != obj {
-        return None;
-    }
-    let [y4, obj4, eq4, t4, t_obj4] = op4;
-    if eq4 != "=" || y4 != y || obj4 != obj || t4 != t || t_obj4 != obj {
-        return None;
-    }
-    if x == y {
-        return None;
-    }
-    Some([
-        format!("scoreboard players operation {t} {obj} = {x} {obj}"),
-        format!("scoreboard players operation {x} {obj} = {y} {obj}"),
-        format!("scoreboard players operation {y} {obj} {op} {t} {obj}"),
-    ])
 }
 
 fn commutative_swaps(files: &mut BTreeMap<String, Vec<String>>) {
     for lines in files.values_mut() {
         let mut i = 0;
-        while i + 3 < lines.len() {
-            if let Some(replacement) = commutative_swap(&lines[i..i + 4]) {
-                lines.splice(i..i + 4, replacement);
-                i += 3;
+        while i < lines.len() {
+            if let Some((s, replacement)) = commutative_swap_at(lines, i) {
+                lines.splice(s..s + 3, replacement);
+                lines.remove(i);
             } else {
                 i += 1;
             }
         }
     }
 }
-
-
 
 fn forward_calls(files: &mut BTreeMap<String, Vec<String>>) {
     let forward: BTreeMap<String, String> = files
@@ -295,6 +304,47 @@ mod tests {
         let protected: BTreeSet<String> = ["d:f".to_string()].into_iter().collect();
         optimize(&mut files, &protected);
         assert_eq!(files["d:f"], unchanged);
+    }
+
+    #[test]
+    fn commutative_swap_reversed_copies_with_gap() {
+        let mut files = BTreeMap::new();
+        files.insert(
+            "d:f".to_string(),
+            file(&[
+                "scoreboard players operation $f0.r1 __d += $f0.r2 __d",
+                "# main.sco:14",
+                "scoreboard players add $f0.r3 __d 1",
+                "scoreboard players operation $f0.t0 __d = $f0.r2 __d",
+                "scoreboard players operation $f0.r2 __d = $f0.r1 __d",
+                "scoreboard players operation $f0.r1 __d = $f0.t0 __d",
+            ]),
+        );
+        let protected: BTreeSet<String> = ["d:f".to_string()].into_iter().collect();
+        optimize(&mut files, &protected);
+        let commands: Vec<&String> = files["d:f"].iter().filter(|l| is_command(l)).collect();
+        assert_eq!(
+            commands,
+            vec![
+                "scoreboard players add $f0.r3 __d 1",
+                "scoreboard players operation $f0.t0 __d = $f0.r1 __d",
+                "scoreboard players operation $f0.r1 __d = $f0.r2 __d",
+                "scoreboard players operation $f0.r2 __d += $f0.t0 __d",
+            ]
+        );
+
+        // A gap line touching X blocks the rewrite.
+        let mut files = BTreeMap::new();
+        let blocked = file(&[
+            "scoreboard players operation $f0.r1 __d += $f0.r2 __d",
+            "scoreboard players add $f0.r1 __d 1",
+            "scoreboard players operation $f0.t0 __d = $f0.r2 __d",
+            "scoreboard players operation $f0.r2 __d = $f0.r1 __d",
+            "scoreboard players operation $f0.r1 __d = $f0.t0 __d",
+        ]);
+        files.insert("d:f".to_string(), blocked.clone());
+        optimize(&mut files, &protected);
+        assert_eq!(files["d:f"], blocked);
     }
 
     #[test]
