@@ -79,12 +79,12 @@ simulator, checks the expected scores and counts executed commands:
 | collatz | 1045 | 2804 | 893 | 0.85 |
 | fib_iter | 126 | 279 | 127 | 1.01 |
 | gcd | 23 | 52 | 23 | 1.00 |
-| is_prime | 703 | 1677 | 705 | 1.00 |
+| is_prime | 703 | 1677 | 704 | 1.00 |
 | isqrt | 93 | 207 | 94 | 1.01 |
 | powmod | 104 | 298 | 104 | 1.00 |
 | sum_squares | 65 | 167 | 66 | 1.02 |
 
-The remaining `+1` losses (fib_iter, isqrt, sum_squares) come from the
+The remaining `+1` losses (fib_iter, is_prime, isqrt, sum_squares) come from the
 loop-entry test: the hand-written packs test the loop condition once before the
 first iteration with knowledge of the start values, and Scorch still emits the
 general entry test. Threading that test away needs SSA repair across the loop
