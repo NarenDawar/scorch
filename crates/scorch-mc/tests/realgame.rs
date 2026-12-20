@@ -16,6 +16,25 @@ fn workspace_root() -> PathBuf {
         .join("..")
 }
 
+/// Starts the server after removing packs these tests installed earlier: they
+/// stay in the world, and two packs sharing a namespace (`demo`) shadow each other.
+fn start_clean_server() -> McServer {
+    let datapacks = tools_dir().join("server").join("world").join("datapacks");
+    if let Ok(entries) = fs::read_dir(&datapacks) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let ours = ["scorch_e2e_", "scorch_p_", "scorch_b_"]
+                .iter()
+                .any(|p| name.starts_with(p))
+                || name == "scorch_ref";
+            if ours {
+                fs::remove_dir_all(entry.path()).expect("remove stale pack");
+            }
+        }
+    }
+    McServer::start(&tools_dir()).expect("start server")
+}
+
 fn pack_for(src: &Path, ns: &str) -> (PathBuf, tempfile::TempDir) {
     let (pack, _) = compile_dir(src, ns, OptLevel::O0).expect("compile");
     let tmp = tempfile::tempdir().unwrap();
@@ -43,7 +62,7 @@ fn sum_squares_agrees_with_real_game() {
     let sim_value = machine.score("#result", "test");
     assert_eq!(sim_value, Some(285));
 
-    let mut server = McServer::start(&tools_dir()).expect("start server");
+    let mut server = start_clean_server();
     server
         .install_pack(&pack_dir, "scorch_e2e_sum_squares")
         .expect("install pack");
@@ -95,7 +114,7 @@ fn arith_agrees_with_real_game() {
 
     let machine = sim_pack(&pack_dir, "demo:main");
 
-    let mut server = McServer::start(&tools_dir()).expect("start server");
+    let mut server = start_clean_server();
     server
         .install_pack(&pack_dir, "scorch_e2e_arith")
         .expect("install pack");
@@ -178,7 +197,7 @@ fn o2_programs_and_benches_agree_with_real_game() {
     let _guard = SERVER_LOCK.lock().unwrap_or_else(|err| err.into_inner());
     let root = workspace_root();
     let tmp = tempfile::tempdir().unwrap();
-    let mut server = McServer::start(&tools_dir()).expect("start server");
+    let mut server = start_clean_server();
 
     let programs = root.join("crates").join("scorch-cli").join("tests").join("programs");
     let mut entries: Vec<PathBuf> = fs::read_dir(&programs)
