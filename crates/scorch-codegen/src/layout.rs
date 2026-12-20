@@ -99,6 +99,24 @@ fn convertible_then(
         return None;
     }
     let reads = cond_reads(cond);
+    // Each converted command re-tests the condition, so with two commands the
+    // first write must provably not change it: only a single plain score test
+    // (a raw test can read scores through a selector), and no selector or `*`
+    // holder that could alias another holder.
+    if commands.len() > 1 {
+        let tokens: Vec<&str> = cond.split_whitespace().collect();
+        let plain_score = matches!(tokens.first(), Some(&"if") | Some(&"unless"))
+            && tokens.get(1) == Some(&"score")
+            && (tokens.len() == 6 && tokens[4] == "matches"
+                || tokens.len() == 8 && matches!(tokens[4], "<" | "<=" | "=" | ">" | ">="));
+        let aliasing = |h: &str| h.starts_with('@') || h == "*";
+        let write_aliases = commands
+            .iter()
+            .any(|c| c.split_whitespace().nth(3).is_some_and(aliasing));
+        if !plain_score || write_aliases || reads.iter().any(|(h, _)| aliasing(h)) {
+            return None;
+        }
+    }
     for cmd in &commands {
         let tokens: Vec<&str> = cmd.split_whitespace().collect();
         if tokens.len() < 5 || tokens[0] != "scoreboard" || tokens[1] != "players" {

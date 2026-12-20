@@ -639,6 +639,27 @@ export fn f() {
     }
 
     #[test]
+    fn no_if_conversion_of_two_commands_under_raw_test() {
+        let (out, _) = lower(
+            r##"
+export fn f() {
+    if test("entity @s[scores={g=1}]") {
+        score("@s", "g") = 0;
+        score("#x", "g") = 7;
+    }
+}
+"##,
+        );
+        let lines = lines_of(&out);
+        assert!(
+            !lines
+                .iter()
+                .any(|l| l.starts_with("execute if entity") && l.contains("#x g 7")),
+            "second store must not re-test the raw condition: {out:?}"
+        );
+    }
+
+    #[test]
     fn no_if_conversion_when_cond_clobbered() {
         let (out, _) = lower(
             r##"

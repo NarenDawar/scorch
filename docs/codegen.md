@@ -170,8 +170,8 @@ every `#[load]`/`#[tick]` function, and `<ns>:__/load`.
    `scoreboard players operation Y O <op> T O`.
 3. Tail paste: if a file's last command is `function X`, `X` is a different file
    in the map, and `X` has at most 6 commands, replace that line with all of
-   `X`'s lines. A target with more than 3 commands that lies in a call cycle is
-   not pasted, so loop headers stay functions.
+   `X`'s lines. Targets in a call cycle are pasted too (loop-header
+   duplication: the entry test is copied into the caller).
 4. Forwarding: if a line is `function X`, `run function X`, or
    `run return run function X`, and `X`'s only command is `function Y`, replace
    `X` by `Y` in that line.
