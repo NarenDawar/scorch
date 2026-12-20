@@ -3,7 +3,7 @@ use scorch_ir::verify::verify;
 use scorch_ir::Module;
 
 use crate::{
-    Inline, OptLevel, Pass, Thread, cfg::SimplifyCfg, dce::Dce, fold::Fold, sccp::Sccp,
+    Inline, OptLevel, Pass, TailDup, Thread, cfg::SimplifyCfg, dce::Dce, fold::Fold, sccp::Sccp,
     simplify::Simplify,
 };
 
@@ -28,6 +28,7 @@ pub(crate) fn run(
             Box::new(Fold),
             Box::new(Simplify),
             Box::new(Thread),
+            Box::new(TailDup),
             Box::new(SimplifyCfg),
             Box::new(Dce),
         ],
