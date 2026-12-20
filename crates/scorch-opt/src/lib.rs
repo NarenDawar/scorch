@@ -67,7 +67,7 @@ pub fn replace_all_uses(f: &mut Function, old: Value, new: Value) {
                     sub(a, old, new);
                     sub(b, old, new);
                 }
-                InstKind::Neg(a) | InstKind::Not(a) => sub(a, old, new),
+                InstKind::Neg(a) | InstKind::Not(a) | InstKind::Copy(a) => sub(a, old, new),
                 InstKind::Call(_, args) => sub_args(args, old, new),
                 InstKind::ScoreStore { value, .. } => sub(value, old, new),
                 InstKind::Iconst(_)
@@ -101,7 +101,7 @@ pub(crate) fn count_uses(f: &Function) -> HashMap<Value, usize> {
                     bump(*a);
                     bump(*b);
                 }
-                InstKind::Neg(a) | InstKind::Not(a) => bump(*a),
+                InstKind::Neg(a) | InstKind::Not(a) | InstKind::Copy(a) => bump(*a),
                 InstKind::Call(_, args) => {
                     for &a in args {
                         bump(a);

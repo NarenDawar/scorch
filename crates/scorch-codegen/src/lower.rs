@@ -117,6 +117,12 @@ fn lower_inst(inst: &Inst, f: FuncId, obj: &str, names: &Names, out: &mut Vec<St
                 ));
             }
         }
+        InstKind::Copy(a) => {
+            if let Some(v) = res {
+                let a = names.value(f, *a);
+                copy(out, obj, &v, &a);
+            }
+        }
         InstKind::Call(callee, args) => {
             for (i, arg) in args.iter().enumerate() {
                 let p = names.param(*callee, i);

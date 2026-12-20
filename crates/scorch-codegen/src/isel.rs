@@ -238,6 +238,23 @@ fn select_inst(
                 ));
             }
         }
+        InstKind::Copy(a) => {
+            let Some(d) = inst.result else {
+                return;
+            };
+            let Some(rd_index) = reg_opt(cx, d) else {
+                return;
+            };
+            let rd = cx.names.reg(cx.fid, rd_index);
+            if let Some(&c) = consts.get(a) {
+                out.push(format!("scoreboard players set {rd} {obj} {c}"));
+            } else {
+                let ra = reg(cx, *a);
+                if rd != ra {
+                    out.push(copy_line(&rd, &obj, &ra));
+                }
+            }
+        }
         InstKind::Call(g, args) => {
             for (i, arg) in args.iter().enumerate() {
                 let ra = reg(cx, *arg);

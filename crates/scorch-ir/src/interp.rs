@@ -65,6 +65,10 @@ pub fn call(
                     let value = 1 - read(&values, *a);
                     write(&mut values, inst.result, value);
                 }
+                InstKind::Copy(a) => {
+                    let value = read(&values, *a);
+                    write(&mut values, inst.result, value);
+                }
                 InstKind::Call(callee, call_args) => {
                     let bound: Vec<i32> = call_args.iter().map(|&a| read(&values, a)).collect();
                     let result = call(m, *callee, &bound, env)?;
@@ -324,6 +328,51 @@ fn rem(a: int, b: int) -> int {
         assert_eq!(call(&module, div, &[7, -2], &mut env), Ok(Some(-4)));
         assert_eq!(call(&module, rem, &[-7, 2], &mut env), Ok(Some(1)));
         assert_eq!(call(&module, rem, &[7, -2], &mut env), Ok(Some(-1)));
+    }
+
+    #[test]
+    fn interp_copy() {
+        use crate::ir::{Block, BlockCall, Inst, Value};
+        use crate::ir::{Function, InstKind, Module, Terminator};
+        use scorch_sema::Ty;
+        use scorch_syntax::span::{FileId, Span};
+
+        let span = Span {
+            file: FileId(0),
+            start: 0,
+            end: 0,
+        };
+        let module = Module {
+            funcs: vec![Function {
+                name: "copy".to_string(),
+                export: false,
+                tick: false,
+                load: false,
+                ret: Ty::Int,
+                value_types: vec![Ty::Int, Ty::Int],
+                blocks: vec![Block {
+                    params: vec![Value(0)],
+                    insts: vec![Inst {
+                        result: Some(Value(1)),
+                        kind: InstKind::Copy(Value(0)),
+                        span,
+                    }],
+                    term: Terminator::Jump(BlockCall {
+                        block: crate::ir::BlockId(1),
+                        args: vec![Value(1)],
+                    }),
+                }, Block {
+                    params: vec![Value(2)],
+                    insts: Vec::new(),
+                    term: Terminator::Return(Some(Value(2))),
+                }],
+            }],
+        };
+        // Keep value_types aligned with the block param Value(2).
+        let mut module = module;
+        module.funcs[0].value_types.push(Ty::Int);
+        let mut env = Env::new(100);
+        assert_eq!(call(&module, FuncId(0), &[42], &mut env), Ok(Some(42)));
     }
 
     #[test]

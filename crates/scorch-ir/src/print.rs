@@ -54,6 +54,7 @@ fn inst_kind_text(kind: &InstKind) -> String {
         }
         InstKind::Neg(v) => format!("neg {}", value_name(*v)),
         InstKind::Not(v) => format!("not {}", value_name(*v)),
+        InstKind::Copy(v) => format!("copy {}", value_name(*v)),
         InstKind::Call(f, args) => {
             let args: Vec<String> = args.iter().map(|a| value_name(*a)).collect();
             format!("call f{}({})", f.0, args.join(", "))
@@ -227,6 +228,30 @@ mod tests {
     #[test]
     fn prints_loop() {
         insta::assert_snapshot!(print_function(&loop_func()));
+    }
+
+    #[test]
+    fn prints_copy() {
+        let f = Function {
+            name: "copy".to_string(),
+            export: false,
+            tick: false,
+            load: false,
+            ret: Ty::Int,
+            value_types: vec![Ty::Int, Ty::Int, Ty::Int],
+            blocks: vec![Block {
+                params: vec![Value(0)],
+                insts: vec![
+                    inst(Some(1), InstKind::Iconst(5)),
+                    inst(Some(2), InstKind::Copy(Value(1))),
+                ],
+                term: Terminator::Return(Some(Value(2))),
+            }],
+        };
+        assert_eq!(
+            print_function(&f),
+            "fn copy(v0: int) -> int\nb0(v0: int):\n  v1 = iconst 5\n  v2 = copy v1\n  ret v2\n"
+        );
     }
 
     #[test]

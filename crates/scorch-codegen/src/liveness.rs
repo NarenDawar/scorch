@@ -97,7 +97,7 @@ pub(crate) fn inst_uses(kind: &InstKind) -> Vec<Value> {
         | InstKind::RawCmd(_)
         | InstKind::RawTest(_) => Vec::new(),
         InstKind::Binary(_, a, b) | InstKind::Cmp(_, a, b) => vec![*a, *b],
-        InstKind::Neg(a) | InstKind::Not(a) => vec![*a],
+        InstKind::Neg(a) | InstKind::Not(a) | InstKind::Copy(a) => vec![*a],
         InstKind::Call(_, args) => args.clone(),
         InstKind::ScoreStore { value, .. } => vec![*value],
     }

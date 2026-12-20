@@ -88,7 +88,7 @@ pub fn is_immediate_only(f: &Function, v: Value) -> bool {
                             || *b == v && is_iconst(f, *a))
                     }
                 }
-                InstKind::Neg(a) | InstKind::Not(a) => *a != v,
+                InstKind::Neg(a) | InstKind::Not(a) | InstKind::Copy(a) => *a != v,
                 InstKind::Call(_, args) => !args.contains(&v),
                 InstKind::ScoreStore { value, .. } => *value != v,
                 InstKind::Iconst(_)
@@ -333,6 +333,23 @@ pub fn allocate(f: &Function, live: &Liveness) -> Alloc {
                 if bi < nvals && candidate[bi] {
                     try_merge(&mut uf, &interferes, di, bi);
                 }
+            }
+        }
+    }
+
+    for &bid in &rpo {
+        let block = &f.blocks[bid.0 as usize];
+        for inst in &block.insts {
+            let Some(d) = inst.result else {
+                continue;
+            };
+            let InstKind::Copy(a) = &inst.kind else {
+                continue;
+            };
+            let di = d.0 as usize;
+            let ai = a.0 as usize;
+            if di < nvals && ai < nvals && candidate[di] && candidate[ai] {
+                try_merge(&mut uf, &interferes, di, ai);
             }
         }
     }
