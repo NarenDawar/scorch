@@ -90,7 +90,8 @@ pub fn is_immediate_only(f: &Function, v: Value) -> bool {
                 }
                 InstKind::Neg(a) | InstKind::Not(a) | InstKind::Copy(a) => *a != v,
                 InstKind::Call(_, args) => !args.contains(&v),
-                InstKind::ScoreStore { value, .. } => *value != v,
+                // isel stores a constant with `scoreboard players set`.
+                InstKind::ScoreStore { .. } => true,
                 InstKind::Iconst(_)
                 | InstKind::ScoreLoad { .. }
                 | InstKind::RawCmd(_)
@@ -920,13 +921,16 @@ fn fib(n: int) -> int {
         let f = first("fn f() -> int { let x = 5; return -x; }");
         assert!(!is_immediate_only(&f, iconst(&f, 5)));
         let f = first(r##"fn f() { score("#a", "o") = 8; }"##);
-        assert!(!is_immediate_only(&f, iconst(&f, 8)));
+        // A constant store is emitted as `scoreboard players set`.
+        assert!(is_immediate_only(&f, iconst(&f, 8)));
         let m = compile("fn g(x: int) -> int { return x; } fn f() -> int { return g(6); }");
         let f = find_fn(&m, "f");
         assert!(!is_immediate_only(f, iconst(f, 6)));
         let f = first("fn f(x: int) -> int { return x; }");
         assert!(!is_immediate_only(&f, f.blocks[0].params[0]));
         let f = first(r##"fn f(x: int) -> int { let c = 3; score("#a", "o") = c; return x + c; }"##);
+        assert!(is_immediate_only(&f, iconst(&f, 3)));
+        let f = first(r##"fn f() -> int { let c = 3; score("#a", "o") = c; return c; }"##);
         assert!(!is_immediate_only(&f, iconst(&f, 3)));
     }
 
