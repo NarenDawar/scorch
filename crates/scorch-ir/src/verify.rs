@@ -276,6 +276,25 @@ fn verify_function(m: &Module, f: &Function) -> Result<(), String> {
                         ));
                     }
                 }
+                InstKind::Copy(v) => {
+                    let Some(r) = inst.result else {
+                        return Err(format!(
+                            "copy must produce a result (function {})",
+                            f.name
+                        ));
+                    };
+                    let t = use_value(f, &defs, &idom, b, order, *v)?;
+                    let got = f.value_types[r.0 as usize];
+                    if got != t {
+                        return Err(format!(
+                            "copy result v{} has type {}, expected {} (function {})",
+                            r.0,
+                            ty_name(got),
+                            ty_name(t),
+                            f.name
+                        ));
+                    }
+                }
                 InstKind::Call(fid, args) => {
                     let Some(callee) = m.funcs.get(fid.0 as usize) else {
                         return Err(format!(
@@ -741,6 +760,37 @@ mod tests {
         );
         let err = verify(&module(f)).unwrap_err();
         assert!(err.contains("iconst") && err.contains("bool"), "{err}");
+    }
+
+    #[test]
+    fn verify_accepts_copy() {
+        let f = func(
+            "f",
+            Ty::Int,
+            vec![Ty::Int, Ty::Int],
+            vec![Block {
+                params: vec![Value(0)],
+                insts: vec![inst(Some(1), InstKind::Copy(Value(0)))],
+                term: Terminator::Return(Some(Value(1))),
+            }],
+        );
+        assert_eq!(verify(&module(f)), Ok(()));
+    }
+
+    #[test]
+    fn verify_rejects_copy_type_mismatch() {
+        let f = func(
+            "f",
+            Ty::Unit,
+            vec![Ty::Int, Ty::Bool],
+            vec![Block {
+                params: vec![Value(0)],
+                insts: vec![inst(Some(1), InstKind::Copy(Value(0)))],
+                term: Terminator::Return(None),
+            }],
+        );
+        let err = verify(&module(f)).unwrap_err();
+        assert!(err.contains("copy") && err.contains("type"), "{err}");
     }
 
     #[test]

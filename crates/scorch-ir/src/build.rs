@@ -719,7 +719,7 @@ impl<'a> Builder<'a> {
                             *b = new;
                         }
                     }
-                    InstKind::Neg(value) | InstKind::Not(value) => {
+                    InstKind::Neg(value) | InstKind::Not(value) | InstKind::Copy(value) => {
                         if *value == old {
                             *value = new;
                         }

@@ -5,6 +5,7 @@ use scorch_ir::ir::{BlockId, InstKind, Module};
 use scorch_sema::FuncId;
 use scorch_syntax::span::SourceMap;
 
+use crate::early_copy::early_arg_copies;
 use crate::isel::{select_block, Ctx};
 use crate::layout::layout_function;
 use crate::liveness::Liveness;
@@ -22,6 +23,9 @@ pub fn lower_module_opt(
     let obj = names.objective();
     for fi in reachable_funcs(m) {
         let f = &m.funcs[fi];
+        let mut fc = f.clone();
+        early_arg_copies(&mut fc);
+        let f = &fc;
         let fid = FuncId(fi as u32);
         let live = Liveness::compute(f);
         let alloc = allocate(f, &live);

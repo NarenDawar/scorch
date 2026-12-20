@@ -87,6 +87,7 @@ fn eval_inst(kind: &InstKind, values: &[Lat]) -> Option<Lat> {
             Lat::Bottom => Lat::Bottom,
             Lat::Top => Lat::Top,
         }),
+        InstKind::Copy(a) => Some(lat(*a)),
         InstKind::Call(..) | InstKind::ScoreLoad { .. } | InstKind::RawTest(_) => {
             Some(Lat::Bottom)
         }

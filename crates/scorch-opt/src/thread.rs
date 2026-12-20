@@ -62,6 +62,7 @@ fn is_pure(kind: &InstKind) -> bool {
             | InstKind::Cmp(..)
             | InstKind::Neg(_)
             | InstKind::Not(_)
+            | InstKind::Copy(_)
     )
 }
 
@@ -127,6 +128,7 @@ fn eval_j(
             },
             InstKind::Neg(a) => known.get(a).map(|&x| x.wrapping_neg()),
             InstKind::Not(a) => known.get(a).map(|&x| 1 - x),
+            InstKind::Copy(a) => known.get(a).copied(),
             _ => None,
         };
         if let Some(r) = inst.result {
@@ -191,7 +193,7 @@ fn block_uses(block: &Block) -> Vec<Value> {
                 push_use(&mut uses, *a);
                 push_use(&mut uses, *b);
             }
-            InstKind::Neg(a) | InstKind::Not(a) => push_use(&mut uses, *a),
+            InstKind::Neg(a) | InstKind::Not(a) | InstKind::Copy(a) => push_use(&mut uses, *a),
             InstKind::Call(_, args) => {
                 for &a in args {
                     push_use(&mut uses, a);

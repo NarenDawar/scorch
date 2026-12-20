@@ -137,6 +137,7 @@ fn remap_inst(inst: &Inst, base: u32) -> Inst {
         }
         InstKind::Neg(v) => InstKind::Neg(map_value(*v, base)),
         InstKind::Not(v) => InstKind::Not(map_value(*v, base)),
+        InstKind::Copy(v) => InstKind::Copy(map_value(*v, base)),
         InstKind::Call(fid, args) => InstKind::Call(*fid, remap_args(args, base)),
         InstKind::ScoreLoad { holder, obj } => InstKind::ScoreLoad {
             holder: holder.clone(),
