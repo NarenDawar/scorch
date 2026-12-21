@@ -8,7 +8,7 @@ use scorch_sema::FuncId;
 use scorch_syntax::span::{SourceMap, Span};
 
 use crate::liveness::Liveness;
-use crate::lower::{emit_parallel_copy, emit_restore, emit_save};
+use crate::lower::{emit_parallel_copy, emit_restore, emit_save, raw_text};
 use crate::names::Names;
 use crate::regalloc::{fuses_into_branch, Alloc};
 
@@ -232,12 +232,13 @@ fn select_inst(
                 ));
             }
         }
-        InstKind::RawTest(s) => {
+        InstKind::RawTest(parts) => {
             if fuses_into_branch(cx.f, b, ii) {
                 return;
             }
             if let Some(d) = inst.result {
                 let rd = reg(cx, d);
+                let s = raw_text(parts);
                 out.push(format!(
                     "execute store success score {rd} {obj} if {s}"
                 ));
@@ -334,7 +335,7 @@ fn select_inst(
                 ));
             }
         }
-        InstKind::RawCmd(s) => out.push(s.clone()),
+        InstKind::RawCmd(parts) => out.push(raw_text(parts)),
     }
 }
 
@@ -425,7 +426,7 @@ fn condition_for_value(
                 let obj = cx.obj.clone();
                 return format!("if score {ra} {obj} matches 0");
             }
-            InstKind::RawTest(s) => return format!("if {s}"),
+            InstKind::RawTest(parts) => return format!("if {}", raw_text(parts)),
             _ => {}
         }
     }

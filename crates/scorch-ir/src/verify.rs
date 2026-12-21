@@ -353,11 +353,17 @@ fn verify_function(m: &Module, f: &Function) -> Result<(), String> {
                         ));
                     }
                 }
-                InstKind::RawCmd(_) => {
+                InstKind::RawCmd(parts) => {
                     expect_no_result(f, inst, "raw_cmd")?;
+                    for v in RawPart::values(parts) {
+                        use_value(f, &defs, &idom, b, order, v)?;
+                    }
                 }
-                InstKind::RawTest(_) => {
+                InstKind::RawTest(parts) => {
                     expect_result(f, inst, Ty::Bool, "raw_test")?;
+                    for v in RawPart::values(parts) {
+                        use_value(f, &defs, &idom, b, order, v)?;
+                    }
                 }
             }
         }
@@ -802,7 +808,11 @@ mod tests {
                 "cmp",
             ),
             (InstKind::Not(Value(0)), Ty::Int, "not"),
-            (InstKind::RawTest("x".to_string()), Ty::Int, "raw_test"),
+            (
+            InstKind::RawTest(vec![crate::ir::RawPart::Lit("x".to_string())]),
+            Ty::Int,
+            "raw_test",
+        ),
         ];
         for (kind, result_ty, name) in cases {
             let f = func(

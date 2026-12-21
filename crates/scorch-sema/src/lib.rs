@@ -6,6 +6,7 @@ use scorch_syntax::span::Span;
 
 pub mod arith;
 mod check;
+pub mod template;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FuncId(pub u32);
@@ -51,6 +52,7 @@ pub struct Sema {
     pub consts: HashMap<String, i32>,
     pub expr_types: HashMap<ExprId, Ty>,
     pub uses: HashMap<ExprId, Binding>,
+    pub template_uses: HashMap<Span, Vec<Binding>>,
     pub decls: HashMap<Span, LocalId>,
     pub assign_targets: HashMap<Span, LocalId>,
     pub callees: HashMap<ExprId, Callee>,
@@ -454,6 +456,47 @@ fn sum_squares(n: int) -> int {
         let ds = errors_of(&srcs);
         let d = code(&ds, "E0214");
         assert_eq!(span_text(&srcs, d.primary), r#""entity @a\nentity @b""#);
+    }
+
+    #[test]
+    fn template_unknown_name() {
+        let srcs = [r#"fn f() { run "say {nope}"; }"#];
+        let ds = errors_of(&srcs);
+        let d = code(&ds, "E0201");
+        assert_eq!(d.message, "unknown name `nope`");
+        assert_eq!(span_text(&srcs, d.primary), r#""say {nope}""#);
+    }
+
+    #[test]
+    fn template_bool_name() {
+        let srcs = [r#"fn f(b: bool) { run "say {b}"; }"#];
+        let ds = errors_of(&srcs);
+        let d = code(&ds, "E0217");
+        assert_eq!(d.message, "interpolated name `b` is not an int");
+        assert_eq!(span_text(&srcs, d.primary), r#""say {b}""#);
+        let srcs = [r#"const B: bool = true; fn f() { let t = test("x {B}"); }"#];
+        let ds = errors_of(&srcs);
+        let d = code(&ds, "E0217");
+        assert_eq!(span_text(&srcs, d.primary), r#""x {B}""#);
+    }
+
+    #[test]
+    fn template_int_names_accepted() {
+        let srcs = [r#"
+const C: int = 4;
+fn f(p: int) {
+    let x = 1;
+    run "say {x} {p} {C}";
+    let t = test("score @s hp matches {p}");
+}
+"#];
+        assert!(analyze_src(&srcs).is_ok());
+    }
+
+    #[test]
+    fn template_braces_in_json_accepted() {
+        let srcs = [r#"fn f() { run "tellraw @a {\"text\":\"hi\"}"; }"#];
+        assert!(analyze_src(&srcs).is_ok());
     }
 
     #[test]

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scorch_ir::callgraph::{is_recursive_call, scc_ids};
 use scorch_ir::ir::{
-    BinOp, BlockCall, BlockId, CmpOp, Function, Inst, InstKind, Module, Terminator,
+    BinOp, BlockCall, BlockId, CmpOp, Function, Inst, InstKind, Module, RawPart, Terminator,
 };
 use scorch_sema::FuncId;
 use scorch_syntax::span::{SourceMap, Span};
@@ -259,15 +259,27 @@ fn lower_inst(
                 "scoreboard players operation {holder} {target} = {val} {obj}"
             ));
         }
-        InstKind::RawCmd(s) => out.push(s.clone()),
-        InstKind::RawTest(s) => {
+        InstKind::RawCmd(parts) => out.push(raw_text(parts)),
+        InstKind::RawTest(parts) => {
             if let Some(v) = res {
+                let s = raw_text(parts);
                 out.push(format!(
                     "execute store success score {v} {obj} if {s}"
                 ));
             }
         }
     }
+}
+
+pub(crate) fn raw_text(parts: &[RawPart]) -> String {
+    let mut out = String::new();
+    for part in parts {
+        match part {
+            RawPart::Lit(s) => out.push_str(s),
+            RawPart::Val(_) => panic!("interpolation codegen arrives in Task 5 part B"),
+        }
+    }
+    out
 }
 
 fn bin_op(op: BinOp) -> &'static str {

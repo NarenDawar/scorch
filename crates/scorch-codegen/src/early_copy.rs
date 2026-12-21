@@ -55,10 +55,16 @@ pub fn early_arg_copies(f: &mut Function) {
 fn replace_uses_in_block(block: &mut Block, old: Value, new: Value) {
     for inst in &mut block.insts {
         match &mut inst.kind {
-            InstKind::Iconst(_)
-            | InstKind::ScoreLoad { .. }
-            | InstKind::RawCmd(_)
-            | InstKind::RawTest(_) => {}
+            InstKind::Iconst(_) | InstKind::ScoreLoad { .. } => {}
+            InstKind::RawCmd(parts) | InstKind::RawTest(parts) => {
+                for part in parts {
+                    if let scorch_ir::ir::RawPart::Val(v) = part
+                        && *v == old
+                    {
+                        *v = new;
+                    }
+                }
+            }
             InstKind::Binary(_, a, b) | InstKind::Cmp(_, a, b) => {
                 if *a == old {
                     *a = new;

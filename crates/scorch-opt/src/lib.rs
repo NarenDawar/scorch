@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use scorch_ir::{Function, InstKind, Module, Terminator, Value};
+use scorch_ir::{Function, InstKind, Module, RawPart, Terminator, Value};
 
 pub mod cfg;
 pub mod dce;
@@ -72,10 +72,14 @@ pub fn replace_all_uses(f: &mut Function, old: Value, new: Value) {
                 InstKind::Neg(a) | InstKind::Not(a) | InstKind::Copy(a) => sub(a, old, new),
                 InstKind::Call(_, args) => sub_args(args, old, new),
                 InstKind::ScoreStore { value, .. } => sub(value, old, new),
-                InstKind::Iconst(_)
-                | InstKind::ScoreLoad { .. }
-                | InstKind::RawCmd(_)
-                | InstKind::RawTest(_) => {}
+                InstKind::RawCmd(parts) | InstKind::RawTest(parts) => {
+                    for part in parts {
+                        if let RawPart::Val(v) = part {
+                            sub(v, old, new);
+                        }
+                    }
+                }
+                InstKind::Iconst(_) | InstKind::ScoreLoad { .. } => {}
             }
         }
         match &mut block.term {
@@ -110,10 +114,12 @@ pub(crate) fn count_uses(f: &Function) -> HashMap<Value, usize> {
                     }
                 }
                 InstKind::ScoreStore { value, .. } => bump(*value),
-                InstKind::Iconst(_)
-                | InstKind::ScoreLoad { .. }
-                | InstKind::RawCmd(_)
-                | InstKind::RawTest(_) => {}
+                InstKind::RawCmd(parts) | InstKind::RawTest(parts) => {
+                    for v in RawPart::values(parts) {
+                        bump(v);
+                    }
+                }
+                InstKind::Iconst(_) | InstKind::ScoreLoad { .. } => {}
             }
         }
         match &block.term {

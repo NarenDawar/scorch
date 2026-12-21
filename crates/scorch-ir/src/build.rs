@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use scorch_sema::template::{self, Piece};
 use scorch_sema::{Binding, Callee, FuncInfo, LocalId, Sema, Ty};
 use scorch_syntax::ast::{self, BinOp as AstBinOp, Expr, ExprKind, Item, Place, Stmt, UnOp};
 use scorch_syntax::span::Span;
@@ -245,12 +246,36 @@ impl<'a> Builder<'a> {
                 Ty::Int,
                 expr.span,
             )),
-            ExprKind::Test(lit) => Some(self.emit_val(
-                InstKind::RawTest(lit.value.clone()),
-                Ty::Bool,
-                expr.span,
-            )),
+            ExprKind::Test(lit) => {
+                let parts = self.lower_raw_parts(lit, expr.span);
+                Some(self.emit_val(InstKind::RawTest(parts), Ty::Bool, expr.span))
+            }
         }
+    }
+
+    fn lower_raw_parts(&mut self, lit: &ast::StrLit, span: Span) -> Vec<RawPart> {
+        let bindings = self
+            .sema
+            .template_uses
+            .get(&lit.span)
+            .cloned()
+            .unwrap_or_default();
+        let mut next_binding = 0;
+        let mut parts = Vec::new();
+        for piece in template::split(&lit.value) {
+            match piece {
+                Piece::Lit(text) => parts.push(RawPart::Lit(text)),
+                Piece::Name(_) => {
+                    let value = match bindings[next_binding] {
+                        Binding::Local(local) => self.read_var(local, self.current),
+                        Binding::Const(n) => self.emit_iconst(n, span),
+                    };
+                    next_binding += 1;
+                    parts.push(RawPart::Val(value));
+                }
+            }
+        }
+        parts
     }
 
     fn lower_var(&mut self, expr: &Expr) -> Value {
@@ -489,7 +514,8 @@ impl<'a> Builder<'a> {
                 self.current = self.new_block();
             }
             Stmt::Run { lit, span } => {
-                self.emit_void(InstKind::RawCmd(lit.value.clone()), *span);
+                let parts = self.lower_raw_parts(lit, *span);
+                self.emit_void(InstKind::RawCmd(parts), *span);
             }
             Stmt::Block { block, .. } => self.lower_block(block),
         }
@@ -707,10 +733,16 @@ impl<'a> Builder<'a> {
         for block in &mut self.blocks {
             for inst in &mut block.insts {
                 match &mut inst.kind {
-                    InstKind::Iconst(_)
-                    | InstKind::ScoreLoad { .. }
-                    | InstKind::RawCmd(_)
-                    | InstKind::RawTest(_) => {}
+                    InstKind::Iconst(_) | InstKind::ScoreLoad { .. } => {}
+                    InstKind::RawCmd(parts) | InstKind::RawTest(parts) => {
+                        for part in parts {
+                            if let RawPart::Val(value) = part
+                                && *value == old
+                            {
+                                *value = new;
+                            }
+                        }
+                    }
                     InstKind::Binary(_, a, b) | InstKind::Cmp(_, a, b) => {
                         if *a == old {
                             *a = new;

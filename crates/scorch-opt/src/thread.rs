@@ -200,10 +200,12 @@ fn block_uses(block: &Block) -> Vec<Value> {
                 }
             }
             InstKind::ScoreStore { value, .. } => push_use(&mut uses, *value),
-            InstKind::Iconst(_)
-            | InstKind::ScoreLoad { .. }
-            | InstKind::RawCmd(_)
-            | InstKind::RawTest(_) => {}
+            InstKind::RawCmd(parts) | InstKind::RawTest(parts) => {
+                for v in scorch_ir::RawPart::values(parts) {
+                    push_use(&mut uses, v);
+                }
+            }
+            InstKind::Iconst(_) | InstKind::ScoreLoad { .. } => {}
         }
     }
     match &block.term {
