@@ -51,7 +51,7 @@ impl Names {
     pub fn param(&self, f: FuncId, i: usize) -> String {
         let func = &self.funcs[f.0 as usize];
         if func.export {
-            format!("${}.p{}", func.name, i)
+            format!("${}.arg{}", func.name, i)
         } else {
             format!("$f{}.p{}", f.0, i)
         }

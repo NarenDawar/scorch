@@ -296,14 +296,28 @@ fn sum_squares(n: int) -> int {
     }
 
     #[test]
-    fn e0209_export_tick_load_with_params() {
+    fn e0209_tick_load_with_params() {
         let srcs = ["#[tick] fn t(a: int) {}"];
         let ds = errors_of(&srcs);
         let d = code(&ds, "E0209");
         assert_eq!(span_text(&srcs, d.primary), "t");
-        let srcs = ["export fn e(a: int) {}"];
+        assert_eq!(d.message, "tick/load function `t` cannot take parameters");
+        let srcs = ["#[load] fn l(a: int) {}"];
         let ds = errors_of(&srcs);
-        code(&ds, "E0209");
+        let d = code(&ds, "E0209");
+        assert_eq!(span_text(&srcs, d.primary), "l");
+        assert_eq!(d.message, "tick/load function `l` cannot take parameters");
+        let srcs = ["#[tick] export fn e(a: int) {}"];
+        let ds = errors_of(&srcs);
+        let d = code(&ds, "E0209");
+        assert_eq!(span_text(&srcs, d.primary), "e");
+        assert_eq!(d.message, "tick/load function `e` cannot take parameters");
+    }
+
+    #[test]
+    fn export_with_params_accepted() {
+        let srcs = ["export fn e(a: int) -> int { return a; }"];
+        assert!(analyze_src(&srcs).is_ok());
     }
 
     #[test]

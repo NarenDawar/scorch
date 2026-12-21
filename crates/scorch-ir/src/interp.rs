@@ -229,13 +229,27 @@ mod tests {
         FuncId(index as u32)
     }
 
+    enum Action {
+        Set(String, String, i32),
+        Call(String),
+        Check(String, String, i32),
+    }
+
     #[derive(Default)]
     struct Spec {
-        calls: Vec<String>,
+        actions: Vec<Action>,
         expects: Vec<(String, String, i32)>,
         stubs: Vec<(String, bool)>,
         error: bool,
         sim_error: bool,
+    }
+
+    fn parse_score(value: &str, trimmed: &str) -> (String, String, i32) {
+        let parts: Vec<&str> = value.split_whitespace().collect();
+        assert_eq!(parts.len(), 4, "bad score header: {trimmed}");
+        assert_eq!(parts[2], "=", "bad score header: {trimmed}");
+        let n: i32 = parts[3].parse().expect("score value");
+        (parts[0].to_string(), parts[1].to_string(), n)
     }
 
     fn parse_spec(text: &str) -> Spec {
@@ -246,14 +260,16 @@ mod tests {
                 continue;
             };
             if let Some(value) = rest.strip_prefix("call:") {
-                spec.calls.push(value.trim().to_string());
+                spec.actions
+                    .push(Action::Call(value.trim().to_string()));
             } else if let Some(value) = rest.strip_prefix("expect:") {
-                let parts: Vec<&str> = value.split_whitespace().collect();
-                assert_eq!(parts.len(), 4, "bad expect header: {trimmed}");
-                assert_eq!(parts[2], "=", "bad expect header: {trimmed}");
-                let n: i32 = parts[3].parse().expect("expect value");
-                spec.expects
-                    .push((parts[0].to_string(), parts[1].to_string(), n));
+                spec.expects.push(parse_score(value, trimmed));
+            } else if let Some(value) = rest.strip_prefix("set:") {
+                let (holder, obj, n) = parse_score(value, trimmed);
+                spec.actions.push(Action::Set(holder, obj, n));
+            } else if let Some(value) = rest.strip_prefix("check:") {
+                let (holder, obj, n) = parse_score(value, trimmed);
+                spec.actions.push(Action::Check(holder, obj, n));
             } else if let Some(value) = rest.strip_prefix("stub:") {
                 let (cond, flag) = value
                     .rsplit_once('=')
@@ -276,7 +292,7 @@ mod tests {
     fn run_program(path: &Path) {
         let text = fs::read_to_string(path).expect("read program");
         let spec = parse_spec(&text);
-        if spec.error || spec.sim_error || spec.expects.is_empty() {
+        if spec.error || spec.sim_error || (spec.actions.is_empty() && spec.expects.is_empty()) {
             return;
         }
         let module = compile_src(&text);
@@ -291,17 +307,51 @@ mod tests {
                 });
             }
         }
-        for name in &spec.calls {
-            let fid = func_id(&module, name);
-            run_entry(&module, fid, &mut env)
-                .unwrap_or_else(|err| panic!("{}: call `{name}` failed: {err:?}", path.display()));
+        for action in &spec.actions {
+            match action {
+                Action::Set(holder, obj, n) => {
+                    env.scores.insert((holder.clone(), obj.clone()), *n);
+                }
+                Action::Call(name) => {
+                    let fid = func_id(&module, name);
+                    let func = &module.funcs[fid.0 as usize];
+                    let args: Vec<i32> = if func.export {
+                        (0..func.blocks[0].params.len())
+                            .map(|i| {
+                                env.scores
+                                    .get(&(format!("${name}.arg{i}"), "__t".to_string()))
+                                    .copied()
+                                    .unwrap_or(0)
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    let result = call(&module, fid, &args, &mut env).unwrap_or_else(|err| {
+                        panic!("{}: call `{name}` failed: {err:?}", path.display())
+                    });
+                    if func.export && let Some(value) = result {
+                        env.scores
+                            .insert((format!("${name}.ret"), "__t".to_string()), value);
+                    }
+                }
+                Action::Check(holder, obj, expected) => {
+                    let actual = env.scores.get(&(holder.clone(), obj.clone())).copied();
+                    assert_eq!(
+                        actual,
+                        Some(*expected),
+                        "{}: expected {holder} {obj} = {expected}, got {actual:?}",
+                        path.display()
+                    );
+                }
+            }
         }
         for (holder, obj, expected) in &spec.expects {
             let actual = env.scores.get(&(holder.clone(), obj.clone())).copied();
             assert_eq!(
                 actual,
                 Some(*expected),
-                "{}: expected {holder} {obj} = {expected}",
+                "{}: expected {holder} {obj} = {expected}, got {actual:?}",
                 path.display()
             );
         }

@@ -44,17 +44,15 @@ pub(crate) fn lower_module_opt_with_scc(
             panic!("{}: {err}", f.name);
         }
         let mut entry_lines = Vec::new();
-        if !f.export {
-            for (i, &v) in f.blocks[0].params.iter().enumerate() {
-                let Some(k) = alloc.reg_of.get(v.0 as usize).copied().flatten() else {
-                    continue;
-                };
-                let dest = names.reg(fid, k);
-                let src = names.param(fid, i);
-                entry_lines.push(format!(
-                    "scoreboard players operation {dest} {obj} = {src} {obj}"
-                ));
-            }
+        for (i, &v) in f.blocks[0].params.iter().enumerate() {
+            let Some(k) = alloc.reg_of.get(v.0 as usize).copied().flatten() else {
+                continue;
+            };
+            let dest = names.reg(fid, k);
+            let src = names.param(fid, i);
+            entry_lines.push(format!(
+                "scoreboard players operation {dest} {obj} = {src} {obj}"
+            ));
         }
         let mut selected = BTreeMap::new();
         let mut edge_next = 0u32;

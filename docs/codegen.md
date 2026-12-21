@@ -15,12 +15,20 @@ edge functions for branch arguments.
 | Any other block | `<ns>:__/f<id>/b<id>` | Private names are not part of the public surface; the `__/` directory separates generated blocks from user-visible names. `f<id>` keeps names unique across functions and `b<id>` across blocks. |
 | Edge function | `<ns>:__/f<id>/e<n>` | Branch arguments need a function to run the copy and then jump; numbering per function in emission order keeps names deterministic. |
 | Value holder | `$f<id>.v<n>` | Every SSA value is a distinct fake player, so values never clobber each other. Values are always function-local, even in exported functions. |
-| Parameter holder | `$f<id>.p<i>` or `$<name>.p<i>` (exported) | Entry arguments arrive in fixed holders callable from commands; private holders carry the function id, exported ones use the documented function name. |
+| Parameter holder | `$f<id>.p<i>` or `$<name>.arg<i>` (exported) | Entry arguments arrive in fixed holders callable from commands; private holders carry the function id, exported ones use the documented function name. |
 | Return holder | `$f<id>.ret` or `$<name>.ret` (exported) | A call reads the result from a fixed holder; exported functions expose `$<name>.ret` to hand-written commands. |
 | Copy temporary | `$f<id>.t<k>` | Breaks cycles in parallel copies without touching source values already overwritten. `k` restarts at 0 for each copy sequence. |
 
 All holder names start with `$` so they read as fake-player compiler slots and
 do not collide with real player names.
+
+## Calling exported functions
+
+With `O = __<ns>`, hand-written commands call an exported function in three
+steps: set each argument in `$<name>.arg<i> O` (for example with
+`scoreboard players set`), run `function <ns>:<name>`, and read the result from
+`$<name>.ret O`. The call may overwrite the argument holders, so set them again
+before the next call.
 
 ## Lowering
 
@@ -118,7 +126,8 @@ register allocation and instruction selection.
 - Each emitted block is one function named by `Names::block_fn`. Values are
   held in `$f<id>.r<k>` registers from `Alloc`; constants used as operation
   operands live in `$c.<n>` / `$c.m<|n|>` holders initialized in `__/load`.
-- Private entry blocks copy each parameter holder into its parameter register.
+- Entry blocks (exported functions included) copy each parameter holder into
+  its parameter register.
 - Edge functions hold branch argument copies and are created only when the
   copies are nonempty after dropping `d == s` pairs.
 
