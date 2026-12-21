@@ -7,7 +7,7 @@ use scorch_syntax::diag::Diagnostic;
 use scorch_syntax::span::Span;
 
 use crate::arith::{self, ArithOp};
-use crate::{Binding, Callee, FuncId, FuncInfo, LocalId, Sema, Ty, callgraph};
+use crate::{Binding, Callee, FuncId, FuncInfo, LocalId, Sema, Ty};
 
 fn ty_from(t: TypeName) -> Ty {
     match t {
@@ -117,8 +117,6 @@ struct Checker<'a> {
     next_local: u32,
     loop_depth: u32,
     cur_ret: Ty,
-    cur_func: usize,
-    edges: Vec<Vec<usize>>,
 }
 
 impl<'a> Checker<'a> {
@@ -134,8 +132,6 @@ impl<'a> Checker<'a> {
             next_local: 0,
             loop_depth: 0,
             cur_ret: Ty::Unit,
-            cur_func: 0,
-            edges: Vec::new(),
         }
     }
 
@@ -667,7 +663,6 @@ impl<'a> Checker<'a> {
     }
 
     fn check_all_funcs(&mut self) {
-        self.edges = vec![Vec::new(); self.fn_decls.len()];
         for fid in 0..self.fn_decls.len() {
             self.check_fn(fid);
         }
@@ -677,7 +672,6 @@ impl<'a> Checker<'a> {
         let f: &'a FnDecl = self.fn_decls[fid];
         let params_info = self.sema.funcs[fid].params.clone();
         let ret = self.sema.funcs[fid].ret;
-        self.cur_func = fid;
         self.cur_ret = ret;
         self.loop_depth = 0;
         self.next_local = params_info.len() as u32;
@@ -1226,7 +1220,6 @@ impl<'a> Checker<'a> {
             let ret = info.ret;
             let params: Vec<Ty> = info.params.iter().map(|(_, t)| *t).collect();
             self.sema.callees.insert(expr.id, Callee::Func(fid));
-            self.edges[self.cur_func].push(fid.0 as usize);
             if args.len() != arity {
                 self.err(
                     "E0207",
@@ -1276,26 +1269,6 @@ pub(crate) fn run(files: &[ast::File]) -> Result<Sema, Vec<Diagnostic>> {
     checker.collect(files);
     checker.eval_all_consts();
     checker.check_all_funcs();
-
-    for scc in callgraph::cyclic_sccs(&checker.edges) {
-        let first = scc[0];
-        let primary = checker.fn_decls[first].name.span;
-        let names: Vec<String> = scc
-            .iter()
-            .map(|&i| checker.fn_decls[i].name.name.clone())
-            .collect();
-        let message = if names.len() == 1 {
-            format!("recursion cycle: {}", names[0])
-        } else {
-            format!("recursion cycle: {}", names.join(", "))
-        };
-        checker.diags.push(Diagnostic {
-            code: "E0211",
-            message,
-            primary,
-            labels: Vec::new(),
-        });
-    }
 
     if checker.diags.is_empty() {
         Ok(checker.sema)

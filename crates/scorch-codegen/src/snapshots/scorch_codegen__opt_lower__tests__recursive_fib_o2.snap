@@ -1,0 +1,37 @@
+---
+source: crates/scorch-codegen/src/opt_lower.rs
+expression: render(&out)
+---
+d:__/f0/b0
+  scoreboard players operation $f0.r0 __d = $f0.p0 __d
+  # main.sco:3
+  execute if score $f0.r0 __d matches ..1 run return run function d:__/f0/b1
+  # main.sco:6
+  scoreboard players operation $f0.r1 __d = $f0.r0 __d
+  scoreboard players remove $f0.r1 __d 1
+  data modify storage d:__ s append value {}
+  execute store result storage d:__ s[-1].h0 int 1 run scoreboard players get $f0.r0 __d
+  scoreboard players operation $f0.p0 __d = $f0.r1 __d
+  function d:__/f0/b0
+  scoreboard players operation $f0.r1 __d = $f0.ret __d
+  execute store result score $f0.r0 __d run data get storage d:__ s[-1].h0
+  data remove storage d:__ s[-1]
+  scoreboard players remove $f0.r0 __d 2
+  data modify storage d:__ s append value {}
+  execute store result storage d:__ s[-1].h0 int 1 run scoreboard players get $f0.r1 __d
+  scoreboard players operation $f0.p0 __d = $f0.r0 __d
+  function d:__/f0/b0
+  scoreboard players operation $f0.r0 __d = $f0.ret __d
+  execute store result score $f0.r1 __d run data get storage d:__ s[-1].h0
+  data remove storage d:__ s[-1]
+  scoreboard players operation $f0.r1 __d += $f0.r0 __d
+  scoreboard players operation $f0.ret __d = $f0.r1 __d
+d:__/f0/b1
+  scoreboard players operation $f0.ret __d = $f0.r0 __d
+d:main
+  # main.sco:9
+  scoreboard players set $f1.r0 __d 10
+  scoreboard players operation $f0.p0 __d = $f1.r0 __d
+  function d:__/f0/b0
+  scoreboard players operation $f1.r0 __d = $f0.ret __d
+  scoreboard players operation $main.ret __d = $f1.r0 __d

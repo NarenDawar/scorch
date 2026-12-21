@@ -1,4 +1,5 @@
-// error: E0211
+// call: main
+// expect: #fact res = 3628800
 
 #[load]
 fn init() {
@@ -6,11 +7,11 @@ fn init() {
 }
 
 export fn main() {
-    score("#r", "res") = fact(5);
+    score("#fact", "res") = fact(10);
 }
 
 fn fact(n: int) -> int {
-    if n <= 1 {
+    if n <= 0 {
         return 1;
     }
     return n * fact(n - 1);

@@ -3,14 +3,17 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use scorch_ir::callgraph::scc_ids;
 use scorch_ir::ir::{BlockId, Module};
 use scorch_opt::OptLevel;
 use scorch_sema::FuncId;
 use scorch_syntax::span::SourceMap;
 
-use crate::lower::lower_module;
+use crate::lower::{
+    lower_module_with_scc, module_has_recursive_call, storage_id,
+};
 use crate::names::Names;
-use crate::opt_lower::lower_module_opt;
+use crate::opt_lower::lower_module_opt_with_scc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Datapack {
@@ -33,14 +36,17 @@ pub fn build_pack(
             .to_string(),
     );
 
-    let (lowered, load_text) = match level {
+    let scc = scc_ids(m);
+    let has_recursion = module_has_recursive_call(m, &scc);
+    let (lowered, mut load_text) = match level {
         OptLevel::O0 => {
-            let lowered = lower_module(m, &names, map);
+            let lowered = lower_module_with_scc(m, &names, map, &scc);
             let load = format!("scoreboard objectives add {obj} dummy\n");
             (lowered, load)
         }
         OptLevel::O1 | OptLevel::O2 => {
-            let (lowered, consts) = lower_module_opt(m, &names, map);
+            let (lowered, consts) =
+                lower_module_opt_with_scc(m, &names, map, &scc);
             let mut load = format!("scoreboard objectives add {obj} dummy\n");
             for c in consts {
                 load.push_str(&format!(
@@ -51,6 +57,12 @@ pub fn build_pack(
             (lowered, load)
         }
     };
+    if has_recursion {
+        load_text.push_str(&format!(
+            "data modify storage {} s set value []\n",
+            storage_id(&obj)
+        ));
+    }
 
     let mut load_fn = PathBuf::from("data");
     load_fn.push(ns);

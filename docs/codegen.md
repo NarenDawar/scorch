@@ -64,6 +64,40 @@ earlier copy, each such conflicting source is first copied into a temporary
 temporary. This makes cycles such as swapping two loop variables work without
 extra liveness analysis.
 
+## Recursion
+
+`scorch_ir::callgraph::scc_ids` is computed once per module. A
+`Call(callee, args)` is recursive when caller and callee share a cyclic SCC
+(`is_recursive_call`). Non-recursive calls emit the same lines as before.
+
+A recursive call saves its live values because the callee reuses the same
+function-local holders. The save set at block `b`, instruction `i` is
+`Liveness::live_after(b, i)` minus the call's own result. `-O0` maps each value
+to `names.value(f, v)`; `-O1`/`-O2` maps each value to its allocator register
+and skips values without a register (immediates and branch-fused values). The
+holder texts are deduplicated and sorted lexicographically, so the stack keys
+are `h0`, `h1`, ... in that save order.
+
+With `O = __<ns>`, `S = <ns>:__`, and `k` saved holders, a recursive call emits:
+
+- when `k > 0`:
+  `data modify storage S s append value {}`, then for each holder `h_j`:
+  `execute store result storage S s[-1].h<j> int 1 run scoreboard players get <holder_j> O`
+- the argument copies into the callee's parameter holders, as a parallel copy
+  (`emit_parallel_copy`, so a source holder written by another copy is read first)
+- `function <callee entry block>`
+- the result copy from the callee's return holder when the call result is used
+- when `k > 0`: for each holder `h_j`:
+  `execute store result score <holder_j> O run data get storage S s[-1].h<j>`,
+  then `data remove storage S s[-1]`
+
+Storage stack commands are barriers for peephole rewrites: no rewrite moves
+scoreboard lines across them or removes them. By Q17 the save/restore pair
+costs `4k + 2` commands (push `1 + 2k`, restore `2k + pop 1`). When a module has
+at least one recursive call, `__/load` ends with
+`data modify storage S s set value []` after the objective and constant-holder
+lines, initializing the stack.
+
 ## Line comments
 
 `# <file>:<line>` (from `SourceMap::line_of`, using the file name and 1-based

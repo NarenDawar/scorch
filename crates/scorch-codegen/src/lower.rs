@@ -1,20 +1,33 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use scorch_ir::callgraph::{is_recursive_call, scc_ids};
 use scorch_ir::ir::{
     BinOp, BlockCall, BlockId, CmpOp, Function, Inst, InstKind, Module, Terminator,
 };
 use scorch_sema::FuncId;
 use scorch_syntax::span::{SourceMap, Span};
 
+use crate::liveness::Liveness;
 use crate::names::Names;
 
 type Lowered = BTreeMap<String, Vec<String>>;
 
 pub fn lower_module(m: &Module, names: &Names, map: &SourceMap) -> Lowered {
+    let scc = scc_ids(m);
+    lower_module_with_scc(m, names, map, &scc)
+}
+
+pub(crate) fn lower_module_with_scc(
+    m: &Module,
+    names: &Names,
+    map: &SourceMap,
+    scc: &[Option<usize>],
+) -> Lowered {
     let mut out = Lowered::new();
     let obj = names.objective();
     for (fi, func) in m.funcs.iter().enumerate() {
         let f = FuncId(fi as u32);
+        let live = Liveness::compute(func);
         let mut edge_next = 0u32;
         for (bi, block) in func.blocks.iter().enumerate() {
             let mut lines = Vec::new();
@@ -24,9 +37,19 @@ pub fn lower_module(m: &Module, names: &Names, map: &SourceMap) -> Lowered {
                     copy(&mut lines, &obj, &names.value(f, *v), &names.param(f, i));
                 }
             }
-            for inst in &block.insts {
+            for (ii, inst) in block.insts.iter().enumerate() {
                 emit_comment(map, &mut last, inst.span, &mut lines);
-                lower_inst(inst, f, &obj, names, &mut lines);
+                lower_inst(
+                    inst,
+                    BlockId(bi as u32),
+                    ii,
+                    &live,
+                    scc,
+                    f,
+                    &obj,
+                    names,
+                    &mut lines,
+                );
             }
             if let Some(inst) = block.insts.last() {
                 emit_comment(map, &mut last, inst.span, &mut lines);
@@ -45,6 +68,49 @@ pub fn lower_module(m: &Module, names: &Names, map: &SourceMap) -> Lowered {
         }
     }
     out
+}
+
+pub(crate) fn module_has_recursive_call(m: &Module, scc: &[Option<usize>]) -> bool {
+    m.funcs.iter().enumerate().any(|(fi, f)| {
+        f.blocks.iter().any(|block| {
+            block.insts.iter().any(|inst| match &inst.kind {
+                InstKind::Call(callee, _) => {
+                    is_recursive_call(scc, FuncId(fi as u32), *callee)
+                }
+                _ => false,
+            })
+        })
+    })
+}
+
+pub(crate) fn storage_id(obj: &str) -> String {
+    format!("{}:__", obj.strip_prefix("__").unwrap_or(obj))
+}
+
+pub(crate) fn emit_save(out: &mut Vec<String>, obj: &str, holders: &[String]) {
+    if holders.is_empty() {
+        return;
+    }
+    let storage = storage_id(obj);
+    out.push(format!("data modify storage {storage} s append value {{}}"));
+    for (k, holder) in holders.iter().enumerate() {
+        out.push(format!(
+            "execute store result storage {storage} s[-1].h{k} int 1 run scoreboard players get {holder} {obj}"
+        ));
+    }
+}
+
+pub(crate) fn emit_restore(out: &mut Vec<String>, obj: &str, holders: &[String]) {
+    if holders.is_empty() {
+        return;
+    }
+    let storage = storage_id(obj);
+    for (k, holder) in holders.iter().enumerate() {
+        out.push(format!(
+            "execute store result score {holder} {obj} run data get storage {storage} s[-1].h{k}"
+        ));
+    }
+    out.push(format!("data remove storage {storage} s[-1]"));
 }
 
 fn emit_comment(
@@ -66,7 +132,18 @@ fn copy(out: &mut Vec<String>, obj: &str, dest: &str, src: &str) {
     ));
 }
 
-fn lower_inst(inst: &Inst, f: FuncId, obj: &str, names: &Names, out: &mut Vec<String>) {
+#[allow(clippy::too_many_arguments)]
+fn lower_inst(
+    inst: &Inst,
+    block: BlockId,
+    index: usize,
+    live: &Liveness,
+    scc: &[Option<usize>],
+    f: FuncId,
+    obj: &str,
+    names: &Names,
+    out: &mut Vec<String>,
+) {
     let res = inst.result.map(|v| names.value(f, v));
     match &inst.kind {
         InstKind::Iconst(n) => {
@@ -124,14 +201,45 @@ fn lower_inst(inst: &Inst, f: FuncId, obj: &str, names: &Names, out: &mut Vec<St
             }
         }
         InstKind::Call(callee, args) => {
-            for (i, arg) in args.iter().enumerate() {
-                let p = names.param(*callee, i);
-                let a = names.value(f, *arg);
-                copy(out, obj, &p, &a);
-            }
-            out.push(format!("function {}", names.block_fn(*callee, BlockId(0))));
-            if let Some(v) = res {
-                copy(out, obj, &v, &names.ret(*callee));
+            if is_recursive_call(scc, f, *callee) {
+                let saved: Vec<String> = live
+                    .live_after(block, index)
+                    .into_iter()
+                    .filter(|v| Some(*v) != inst.result)
+                    .map(|v| names.value(f, v))
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                emit_save(out, obj, &saved);
+                let pairs: Vec<(String, String)> = args
+                    .iter()
+                    .enumerate()
+                    .map(|(i, arg)| {
+                        (names.param(*callee, i), names.value(f, *arg))
+                    })
+                    .collect();
+                emit_parallel_copy(f, obj, names, &pairs, out);
+                out.push(format!(
+                    "function {}",
+                    names.block_fn(*callee, BlockId(0))
+                ));
+                if let Some(v) = res {
+                    copy(out, obj, &v, &names.ret(*callee));
+                }
+                emit_restore(out, obj, &saved);
+            } else {
+                for (i, arg) in args.iter().enumerate() {
+                    let p = names.param(*callee, i);
+                    let a = names.value(f, *arg);
+                    copy(out, obj, &p, &a);
+                }
+                out.push(format!(
+                    "function {}",
+                    names.block_fn(*callee, BlockId(0))
+                ));
+                if let Some(v) = res {
+                    copy(out, obj, &v, &names.ret(*callee));
+                }
             }
         }
         InstKind::ScoreLoad { holder, obj: target } => {

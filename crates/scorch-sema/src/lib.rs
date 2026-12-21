@@ -5,7 +5,6 @@ use scorch_syntax::diag::Diagnostic;
 use scorch_syntax::span::Span;
 
 pub mod arith;
-mod callgraph;
 mod check;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -316,16 +315,11 @@ fn sum_squares(n: int) -> int {
     }
 
     #[test]
-    fn e0211_recursion() {
+    fn recursion_is_accepted() {
         let srcs = ["fn a() { b(); } fn b() { a(); }"];
-        let ds = errors_of(&srcs);
-        let d = code(&ds, "E0211");
-        assert_eq!(span_text(&srcs, d.primary), "a");
-        assert!(d.message.contains('a') && d.message.contains('b'));
+        assert!(analyze_src(&srcs).is_ok());
         let srcs = ["fn f() { f(); }"];
-        let ds = errors_of(&srcs);
-        let d = code(&ds, "E0211");
-        assert_eq!(span_text(&srcs, d.primary), "f");
+        assert!(analyze_src(&srcs).is_ok());
     }
 
     #[test]
