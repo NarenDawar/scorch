@@ -585,8 +585,10 @@ export fn f() {
     score("#t", "o") = i;
 }
 "##;
-        // The exit is long enough (> 6 commands) that the header is not
-        // duplicated by tail paste, so it keeps its own file.
+        // The exit is long enough (> 6 commands) that it is not pasted by
+        // tail paste, so the exit block keeps its own file. After rotation the
+        // loop header is a self-branching function and the entry also reaches
+        // the exit, so the exit cannot be inlined into either branch.
         let (module, map) = compile_o2(src);
         let names = Names::new("d", &module);
         let f = &module.funcs[0];
@@ -603,7 +605,7 @@ export fn f() {
         let (out, _) = lower_module_opt(&module, &names, &map);
         assert!(out.contains_key(&header_key), "{out:?}");
         assert!(
-            !out.contains_key(&names.block_fn(FuncId(0), else_target)),
+            out.contains_key(&names.block_fn(FuncId(0), else_target)),
             "{out:?}"
         );
     }

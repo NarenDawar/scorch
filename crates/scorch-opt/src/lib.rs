@@ -8,8 +8,10 @@ pub mod fold;
 pub mod inline;
 pub mod manager;
 pub mod purity;
+pub mod rotate;
 pub mod sccp;
 pub mod simplify;
+pub mod ssa_update;
 pub mod taildup;
 pub mod thread;
 
@@ -17,6 +19,7 @@ pub use cfg::SimplifyCfg;
 pub use dce::Dce;
 pub use fold::Fold;
 pub use inline::Inline;
+pub use rotate::Rotate;
 pub use sccp::Sccp;
 pub use simplify::Simplify;
 pub use taildup::TailDup;

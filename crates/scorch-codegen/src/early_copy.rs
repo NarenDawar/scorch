@@ -101,7 +101,7 @@ mod tests {
 
     use super::early_arg_copies;
 
-    fn compile_o2(src: &str) -> Module {
+    fn compile_at(src: &str, level: OptLevel) -> Module {
         let mut map = SourceMap::default();
         let file = map.add(PathBuf::from("main.sco"), src.to_string());
         let tokens = lexer::lex(file, src).expect("lex");
@@ -111,9 +111,13 @@ mod tests {
         let sema = scorch_sema::analyze(&files).expect("sema");
         let mut module = scorch_ir::build::build_module(&files, &sema);
         assert_eq!(verify(&module), Ok(()));
-        scorch_opt::optimize(&mut module, OptLevel::O2);
+        scorch_opt::optimize(&mut module, level);
         assert_eq!(verify(&module), Ok(()));
         module
+    }
+
+    fn compile_o2(src: &str) -> Module {
+        compile_at(src, OptLevel::O2)
     }
 
     fn find_fn<'a>(m: &'a Module, name: &str) -> &'a scorch_ir::ir::Function {
@@ -132,7 +136,9 @@ mod tests {
             .join("isqrt")
             .join("main.sco");
         let text = fs::read_to_string(&path).expect("read isqrt");
-        let mut m = compile_o2(&text);
+        // O2 rotation turns the loop latch into a conditional self-branch; use
+        // O1 to keep the unconditional latch jump this pass handles.
+        let mut m = compile_at(&text, OptLevel::O1);
         let idx = m
             .funcs
             .iter()
