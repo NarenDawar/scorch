@@ -96,16 +96,18 @@ Questions (controller records answers):
 - [ ] Step 1: failing tests: `interp_run.sco` (`run "tp @s {x} 64 {z}"` in a loop, raw log checked), `interp_braces.sco` (Review Focus 3), `interp_values.sco` (Review Focus 4), `interp_test.sco` (stubbed `test` with a value), sema E0217 test, constant-splice snapshot (no macro file emitted).
 - [ ] Step 2: implement; commit.
 
-### Task 6: Loop-entry threading with an SSA updater
+### Task 6: Loop rotation with an SSA updater
 
-**Files:** create `crates/scorch-opt/src/ssa_update.rs`; modify `crates/scorch-opt/src/thread.rs` (replace the `j_uses_local` bail-out), `lib.rs`; tests in both.
+**Finding (2026-12-21, controller):** the parked "+1 loop-entry" commands are not all entry tests. fib_iter and sum_squares pay 1 to copy `#n` into a compiler holder; the ref reads `#n bench` straight in its loop condition. That is unsound for Scorch: `execute if score` fails on an unset holder while Scorch reads unset as 0 (Q11), so the copy stays and the README explains it. isqrt's +1 is an exit copy (`r0 = r2; #out = r0`), a regalloc coalescing miss, left as is unless cheap later. is_prime's +1 is real: the ref folds `d*d` with `d = 2` to `set $sq 4` at entry. `Thread` cannot do this (the entry condition `4 <= n` is not constant), so the fix is loop rotation.
 
-**Produces:** `pub fn rewrite_uses(f: &mut Function, old: Value, defs: &[(BlockId, Value)])`: every use of `old` outside its defining positions is replaced by the reaching definition among `defs` (which includes `(def_block(old), old)`), inserting block params at join blocks (Braun et al. 2013: per block, `read(b)` = local def if any; one predecessor → `read(pred)`; else create param first (breaks cycles), then fill one arg per incoming edge; remove trivial params whose args are all the same value or the param itself). Uses inside a def block after the def read that def; uses in a block's terminator args read `read(b)`.
+**Files:** create `crates/scorch-opt/src/ssa_update.rs`, `crates/scorch-opt/src/rotate.rs`; modify `crates/scorch-opt/src/lib.rs`, `manager.rs` (O2 only: `Rotate` right after `Inline`); tests in the new files; snapshot/bench updates.
 
-**Thread change:** when the bypassed block J has definitions used outside J, clone J's (pure) instructions for the threaded edge into a new block N between the predecessor and S, with fresh values and J's params replaced by the edge's args (N has no params); for each J param `p` used outside J call `rewrite_uses(f, p, &[(J, p), (N, arg)])`, and for each J instruction result `d` used outside J call `rewrite_uses(f, d, &[(J, d), (N, d')])`. Keep `MAX_REWRITES` and the "pure only" rule.
+**Produces:** `pub fn rewrite_uses(f: &mut Function, old: Value, defs: &[(BlockId, Value)])` (Braun et al. 2013 SSA reconstruction with block params; trivial params removed before returning) and `pub struct Rotate` (`Pass`).
 
-- [ ] Step 1: failing tests: `rewrite_uses` unit tests (diamond join gets one param; loop gets a header param; trivial params removed; `verify` passes on all); thread test: `while i < n` with constant `i = 0, n = 10` entry has no entry test after O2 (sum_squares bench drops 65 → 64).
-- [ ] Step 2: implement; `SCORCH_FUZZ=1000` passes; bench table shows fib/isqrt/sum_squares/is_prime at ≤ 1.00 or explained.
+**Rotate:** a block J (not block 0) is rotated when its terminator is a `Branch` whose targets are not J, it has ≤ 4 instructions, all pure (`Iconst`, `Binary`, `Cmp`, `Neg`, `Not`, `Copy`), and it has at least one back-edge predecessor (P→J with J dominating P). For every non-back-edge edge E→J: new block N_E holds J's instructions cloned with J's params replaced by that edge's args and fresh result values, and a copy of J's branch with operands remapped; the edge now targets N_E with no args. Then for every J param and instruction result `v` used outside J: `rewrite_uses(f, v, [(J, v), (N_E, mapped_E(v)) for each E])`. Rotating a loop removes J's non-back-edge preds, so a second run does nothing.
+
+- [ ] Step 1: failing tests: `rewrite_uses` unit tests (diamond join gets one param; loop body join gets a param; all-same-arg params removed; `verify` passes); `rotate` tests: idempotent (second run returns false), `verify` passes, interp results unchanged on fib/is_prime/sum_squares-style functions; is_prime bench O2 ≤ 703.
+- [ ] Step 2: implement; `SCORCH_FUZZ=1000` passes; no bench's O2 count goes up.
 - [ ] Step 3: commit.
 
 ### Task 7: Diagnostics
@@ -132,4 +134,4 @@ Questions (controller records answers):
 
 ## Order
 
-1 → 2 → 3 → 4 → 5 → 7 → 8, serial (shared files). Task 6 runs in parallel with 2–4 (only `scorch-opt/thread.rs` + new file); merge it before Task 5, which touches `thread.rs`.
+1 → 2 → 3 → 4 → 5 → 7 → 8, serial (shared files). Task 6 runs in parallel with 2–4 (new files in `scorch-opt` + `manager.rs`).
