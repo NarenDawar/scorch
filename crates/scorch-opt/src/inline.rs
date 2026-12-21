@@ -24,9 +24,10 @@ impl Pass for Inline {
     }
 
     fn run(&mut self, m: &mut Module) -> bool {
+        let scc = scc_ids(m);
         let mut changed = false;
         for _ in 0..MAX_INLINES_PER_RUN {
-            let Some((caller, block, inst, callee)) = find_site(m, self.budget) else {
+            let Some((caller, block, inst, callee)) = find_site(m, &scc, self.budget) else {
                 break;
             };
             let callee = m.funcs[callee].clone();
@@ -37,7 +38,11 @@ impl Pass for Inline {
     }
 }
 
-fn find_site(m: &Module, budget: usize) -> Option<(usize, usize, usize, usize)> {
+fn find_site(
+    m: &Module,
+    scc: &[Option<usize>],
+    budget: usize,
+) -> Option<(usize, usize, usize, usize)> {
     let mut calls = vec![0usize; m.funcs.len()];
     for f in &m.funcs {
         for block in &f.blocks {
@@ -380,6 +385,54 @@ export fn main() -> int {
         );
         assert!(!changed);
         assert!(after.contains("call "), "{after}");
+    }
+
+    #[test]
+    fn no_inline_recursive_sccs_but_inline_helper() {
+        let before = compile(
+            r#"
+fn rec(n: int) -> int {
+    if n <= 0 { return 0; }
+    return rec(n - 1);
+}
+fn ping(n: int) -> int {
+    if n <= 0 { return 0; }
+    return pong(n - 1);
+}
+fn pong(n: int) -> int {
+    if n <= 0 { return 0; }
+    return ping(n - 1);
+}
+fn helper(x: int) -> int { return x + 1; }
+export fn main() -> int {
+    return helper(1) + rec(1) + ping(1);
+}
+"#,
+        );
+        let mut after = before.clone();
+        assert!(Inline::default().run(&mut after));
+        assert_eq!(verify(&after), Ok(()));
+        let called = |m: &Module, caller: &str, callee: &str| {
+            let callee_id = m
+                .funcs
+                .iter()
+                .position(|f| f.name == callee)
+                .expect("callee");
+            m.funcs
+                .iter()
+                .find(|f| f.name == caller)
+                .expect("caller")
+                .blocks
+                .iter()
+                .flat_map(|b| &b.insts)
+                .any(|inst| matches!(inst.kind, InstKind::Call(f, _) if f.0 as usize == callee_id))
+        };
+        assert!(!called(&after, "main", "helper"));
+        assert!(called(&after, "main", "rec"));
+        assert!(called(&after, "main", "ping"));
+        assert!(called(&after, "rec", "rec"));
+        assert!(called(&after, "ping", "pong"));
+        assert!(called(&after, "pong", "ping"));
     }
 
     #[test]
