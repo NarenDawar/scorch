@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use crate::McServer;
 
-const HOLDERS: [&str; 49] = [
+const HOLDERS: [&str; 66] = [
     "q1_a",
     "q1_b",
     "q1_c",
@@ -55,6 +55,23 @@ const HOLDERS: [&str; 49] = [
     "q17_c",
     "q17_d",
     "q17_e",
+    "st_append",
+    "st_store",
+    "st_load",
+    "st_x",
+    "st_remove",
+    "mc_call",
+    "mc_val",
+    "mc_neg",
+    "mc_zero",
+    "mc_max",
+    "mc_min",
+    "mc_hit",
+    "mc_miss",
+    "mc_hit_s",
+    "mc_miss_s",
+    "mc_tcost",
+    "mc_tcost_miss",
 ];
 
 const GAMERULE: &str = "max_command_sequence_length";
@@ -78,6 +95,7 @@ pub fn run(server: &mut McServer, repo_root: &Path) -> io::Result<Vec<(String, S
     for function in [
         "div", "divzero", "addneg", "overflow", "store", "retrun", "unset",
         "addmax", "removemax", "addzero", "matches_neg", "unless_eq",
+        "st_prep", "mc_prep", "mc_values", "mc_test",
     ] {
         cmd(server, &mut rows, &format!("function probe:{function}"))?;
     }
@@ -102,6 +120,13 @@ pub fn run(server: &mut McServer, repo_root: &Path) -> io::Result<Vec<(String, S
         "fail_chain1",
         "fail_store",
         "ok_chain3",
+        "st_append",
+        "st_store",
+        "st_load",
+        "st_remove",
+        "mc_call",
+        "mc_tcost",
+        "mc_tcost_miss",
     ] {
         cmd(server, &mut rows, &format!("function probe:{function}"))?;
     }
@@ -148,7 +173,7 @@ mod tests {
 
     #[test]
     fn holder_list_complete() {
-        assert_eq!(HOLDERS.len(), 49);
+        assert_eq!(HOLDERS.len(), 66);
         let unique: HashSet<&str> = HOLDERS.into_iter().collect();
         assert_eq!(unique.len(), HOLDERS.len());
     }
