@@ -18,6 +18,7 @@ fn round(files: &mut BTreeMap<String, Vec<String>>, protected: &BTreeSet<String>
     }
     tail_paste(files);
     commutative_swaps(files);
+    swap_then_ops(files);
     forward_calls(files);
     delete_unreferenced(files, protected);
     for lines in files.values_mut() {
@@ -76,7 +77,12 @@ fn tail_paste(files: &mut BTreeMap<String, Vec<String>>) {
             continue;
         };
         let commands = count_commands(target_lines);
-        if commands > 6 {
+        let limit = if calls_function(target_lines, &name) {
+            12
+        } else {
+            6
+        };
+        if commands > limit {
             continue;
         }
         let replacement = target_lines.clone();
@@ -84,6 +90,16 @@ fn tail_paste(files: &mut BTreeMap<String, Vec<String>>) {
             lines.splice(index..=index, replacement);
         }
     }
+}
+
+fn calls_function(lines: &[String], name: &str) -> bool {
+    lines.iter().any(|line| {
+        if !is_command(line) {
+            return false;
+        }
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        tokens.len() >= 2 && tokens[tokens.len() - 2] == "function" && tokens[tokens.len() - 1] == name
+    })
 }
 
 fn operation_tokens(line: &str) -> Option<[&str; 5]> {
@@ -167,6 +183,65 @@ fn commutative_swaps(files: &mut BTreeMap<String, Vec<String>>) {
             if let Some((s, replacement)) = commutative_swap_at(lines, i) {
                 lines.splice(s..s + 3, replacement);
                 lines.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+    }
+}
+
+fn swap_then_op_at(lines: &[String], i: usize) -> Option<([usize; 4], [String; 3])> {
+    let [t, obj, op0, x, x_obj] = operation_tokens(lines.get(i)?)?;
+    if op0 != "=" || x_obj != obj || x == t || !is_temp(t) {
+        return None;
+    }
+    let skip_comments = |mut k: usize| {
+        while lines.get(k).is_some_and(|line| is_comment(line)) {
+            k += 1;
+        }
+        k
+    };
+
+    let i1 = skip_comments(i + 1);
+    let [x1, obj1, op1, y, y_obj] = operation_tokens(lines.get(i1)?)?;
+    if op1 != "=" || x1 != x || obj1 != obj || y_obj != obj || y == x || y == t {
+        return None;
+    }
+
+    let i2 = skip_comments(i1 + 1);
+    let [y2, obj2, op2, t2, t_obj] = operation_tokens(lines.get(i2)?)?;
+    if op2 != "=" || y2 != y || obj2 != obj || t_obj != obj || t2 != t {
+        return None;
+    }
+
+    let i3 = skip_comments(i2 + 1);
+    let [y3, obj3, op, x3, x3_obj] = operation_tokens(lines.get(i3)?)?;
+    if y3 != y || obj3 != obj || x3_obj != obj || x3 != x || !matches!(op, "+=" | "*=" | "<" | ">") {
+        return None;
+    }
+
+    let copy = |dst: &str, from: &str| {
+        format!("scoreboard players operation {dst} {obj} = {from} {obj}")
+    };
+    Some((
+        [i, i1, i2, i3],
+        [
+            copy(t, x),
+            copy(x, y),
+            format!("scoreboard players operation {y} {obj} {op} {t} {obj}"),
+        ],
+    ))
+}
+
+fn swap_then_ops(files: &mut BTreeMap<String, Vec<String>>) {
+    for lines in files.values_mut() {
+        let mut i = 0;
+        while i < lines.len() {
+            if let Some(([i0, i1, i2, i3], [r0, r1, r2])) = swap_then_op_at(lines, i) {
+                lines[i0] = r0;
+                lines[i1] = r1;
+                lines[i2] = r2;
+                lines.remove(i3);
             } else {
                 i += 1;
             }
@@ -384,6 +459,117 @@ mod tests {
     }
 
     #[test]
+    fn swap_then_op_rewrites() {
+        let mut files = BTreeMap::new();
+        files.insert(
+            "d:f".to_string(),
+            file(&[
+                "scoreboard players operation $f0.t0 __d = $f0.r2 __d",
+                "scoreboard players operation $f0.r2 __d = $f0.r1 __d",
+                "scoreboard players operation $f0.r1 __d = $f0.t0 __d",
+                "scoreboard players operation $f0.r1 __d += $f0.r2 __d",
+            ]),
+        );
+        let protected: BTreeSet<String> = ["d:f".to_string()].into_iter().collect();
+        optimize(&mut files, &protected);
+        assert_eq!(
+            files["d:f"],
+            file(&[
+                "scoreboard players operation $f0.t0 __d = $f0.r2 __d",
+                "scoreboard players operation $f0.r2 __d = $f0.r1 __d",
+                "scoreboard players operation $f0.r1 __d += $f0.t0 __d",
+            ])
+        );
+    }
+
+    #[test]
+    fn swap_then_op_needs_temp() {
+        let mut files = BTreeMap::new();
+        let unchanged = file(&[
+            "scoreboard players operation $f0.r0 __d = $f0.r2 __d",
+            "scoreboard players operation $f0.r2 __d = $f0.r1 __d",
+            "scoreboard players operation $f0.r1 __d = $f0.r0 __d",
+            "scoreboard players operation $f0.r1 __d += $f0.r2 __d",
+        ]);
+        files.insert("d:f".to_string(), unchanged.clone());
+        let protected: BTreeSet<String> = ["d:f".to_string()].into_iter().collect();
+        optimize(&mut files, &protected);
+        assert_eq!(files["d:f"], unchanged);
+    }
+
+    #[test]
+    fn swap_then_op_needs_commutative() {
+        let mut files = BTreeMap::new();
+        let unchanged = file(&[
+            "scoreboard players operation $f0.t0 __d = $f0.r2 __d",
+            "scoreboard players operation $f0.r2 __d = $f0.r1 __d",
+            "scoreboard players operation $f0.r1 __d = $f0.t0 __d",
+            "scoreboard players operation $f0.r1 __d -= $f0.r2 __d",
+        ]);
+        files.insert("d:f".to_string(), unchanged.clone());
+        let protected: BTreeSet<String> = ["d:f".to_string()].into_iter().collect();
+        optimize(&mut files, &protected);
+        assert_eq!(files["d:f"], unchanged);
+    }
+
+    #[test]
+    fn swap_then_op_other_operand() {
+        let mut files = BTreeMap::new();
+        let unchanged = file(&[
+            "scoreboard players operation $f0.t0 __d = $f0.r2 __d",
+            "scoreboard players operation $f0.r2 __d = $f0.r1 __d",
+            "scoreboard players operation $f0.r1 __d = $f0.t0 __d",
+            "scoreboard players operation $f0.r1 __d += $f0.r3 __d",
+        ]);
+        files.insert("d:f".to_string(), unchanged.clone());
+        let protected: BTreeSet<String> = ["d:f".to_string()].into_iter().collect();
+        optimize(&mut files, &protected);
+        assert_eq!(files["d:f"], unchanged);
+    }
+
+    #[test]
+    fn loop_paste_into_back_edge() {
+        let mut files = BTreeMap::new();
+        files.insert(
+            "d:e0".to_string(),
+            file(&[
+                "scoreboard players operation $f0.r1 __d = $f0.r2 __d",
+                "function d:b2",
+            ]),
+        );
+        let body = file(&[
+            "say 1",
+            "say 2",
+            "say 3",
+            "say 4",
+            "execute if score $f0.r2 __d < $f0.r1 __d run return run function d:e0",
+            "scoreboard players operation $f0.r0 __d = $f0.r1 __d",
+            "scoreboard players operation #out __d = $f0.r0 __d",
+        ]);
+        files.insert("d:b2".to_string(), body.clone());
+        let protected: BTreeSet<String> = ["d:e0".to_string()].into_iter().collect();
+        optimize(&mut files, &protected);
+        let mut expected = vec!["scoreboard players operation $f0.r1 __d = $f0.r2 __d".to_string()];
+        expected.extend(body);
+        assert_eq!(files["d:e0"], expected);
+    }
+
+    #[test]
+    fn no_large_paste_without_back_edge() {
+        let mut files = BTreeMap::new();
+        files.insert("d:caller".to_string(), file(&["function d:callee"]));
+        files.insert(
+            "d:callee".to_string(),
+            file(&[
+                "say 1", "say 2", "say 3", "say 4", "say 5", "say 6", "say 7",
+            ]),
+        );
+        let protected: BTreeSet<String> = ["d:caller".to_string()].into_iter().collect();
+        optimize(&mut files, &protected);
+        assert_eq!(files["d:caller"], file(&["function d:callee"]));
+    }
+
+    #[test]
     fn storage_stack_commands_are_barriers() {
         let mut files = BTreeMap::new();
         let unchanged = file(&[
@@ -415,3 +601,4 @@ mod tests {
         assert_eq!(files["d:f"], unchanged);
     }
 }
+
