@@ -92,10 +92,10 @@ impl Liveness {
 
 pub(crate) fn inst_uses(kind: &InstKind) -> Vec<Value> {
     match kind {
-        InstKind::Iconst(_)
-        | InstKind::ScoreLoad { .. }
-        | InstKind::RawCmd(_)
-        | InstKind::RawTest(_) => Vec::new(),
+        InstKind::Iconst(_) | InstKind::ScoreLoad { .. } => Vec::new(),
+        InstKind::RawCmd(parts) | InstKind::RawTest(parts) => {
+            scorch_ir::ir::RawPart::values(parts).collect()
+        }
         InstKind::Binary(_, a, b) | InstKind::Cmp(_, a, b) => vec![*a, *b],
         InstKind::Neg(a) | InstKind::Not(a) | InstKind::Copy(a) => vec![*a],
         InstKind::Call(_, args) => args.clone(),

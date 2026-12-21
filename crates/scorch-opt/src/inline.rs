@@ -1,7 +1,7 @@
 use scorch_ir::callgraph::scc_ids;
 use scorch_ir::cfg_utils::remove_unreachable;
 use scorch_ir::{
-    Block, BlockCall, BlockId, Function, Inst, InstKind, Module, Terminator, Value,
+    Block, BlockCall, BlockId, Function, Inst, InstKind, Module, RawPart, Terminator, Value,
 };
 
 use crate::Pass;
@@ -154,14 +154,24 @@ fn remap_inst(inst: &Inst, base: u32) -> Inst {
             obj: obj.clone(),
             value: map_value(*value, base),
         },
-        InstKind::RawCmd(s) => InstKind::RawCmd(s.clone()),
-        InstKind::RawTest(s) => InstKind::RawTest(s.clone()),
+        InstKind::RawCmd(parts) => InstKind::RawCmd(remap_parts(parts, base)),
+        InstKind::RawTest(parts) => InstKind::RawTest(remap_parts(parts, base)),
     };
     Inst {
         result: inst.result.map(|r| map_value(r, base)),
         kind,
         span: inst.span,
     }
+}
+
+fn remap_parts(parts: &[RawPart], base: u32) -> Vec<RawPart> {
+    parts
+        .iter()
+        .map(|part| match part {
+            RawPart::Lit(s) => RawPart::Lit(s.clone()),
+            RawPart::Val(v) => RawPart::Val(map_value(*v, base)),
+        })
+        .collect()
 }
 
 fn remap_block_call(call: &BlockCall, base: u32, block_offset: u32) -> BlockCall {

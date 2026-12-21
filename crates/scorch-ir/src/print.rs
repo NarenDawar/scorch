@@ -1,6 +1,6 @@
 use std::fmt::Write;
 
-use crate::ir::{BinOp, BlockCall, CmpOp, Function, InstKind, Terminator, Value};
+use crate::ir::{BinOp, BlockCall, CmpOp, Function, InstKind, RawPart, Terminator, Value};
 use scorch_sema::Ty;
 
 fn ty_name(ty: Ty) -> &'static str {
@@ -65,9 +65,22 @@ fn inst_kind_text(kind: &InstKind) -> String {
         InstKind::ScoreStore { holder, obj, value } => {
             format!("score_store {holder:?} {obj:?}, {}", value_name(*value))
         }
-        InstKind::RawCmd(s) => format!("raw {s:?}"),
-        InstKind::RawTest(s) => format!("raw_test {s:?}"),
+        InstKind::RawCmd(parts) => format!("raw {:?}", raw_text(parts)),
+        InstKind::RawTest(parts) => format!("raw_test {:?}", raw_text(parts)),
     }
+}
+
+fn raw_text(parts: &[RawPart]) -> String {
+    let mut out = String::new();
+    for part in parts {
+        match part {
+            RawPart::Lit(s) => out.push_str(s),
+            RawPart::Val(v) => {
+                let _ = write!(out, "{{v{}}}", v.0);
+            }
+        }
+    }
+    out
 }
 
 fn term_text(term: &Terminator) -> String {
@@ -291,8 +304,14 @@ mod tests {
                         holder: "#r".to_string(),
                         obj: "test".to_string(),
                     }),
-                    inst(None, InstKind::RawCmd("say hi".to_string())),
-                    inst(Some(9), InstKind::RawTest("entity @p".to_string())),
+                    inst(
+                        None,
+                        InstKind::RawCmd(vec![RawPart::Lit("say hi".to_string())]),
+                    ),
+                    inst(
+                        Some(9),
+                        InstKind::RawTest(vec![RawPart::Lit("entity @p".to_string())]),
+                    ),
                 ],
                 term: Terminator::Return(Some(Value(5))),
             }],

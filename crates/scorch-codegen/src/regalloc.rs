@@ -92,10 +92,10 @@ pub fn is_immediate_only(f: &Function, v: Value) -> bool {
                 InstKind::Call(_, args) => !args.contains(&v),
                 // isel stores a constant with `scoreboard players set`.
                 InstKind::ScoreStore { .. } => true,
-                InstKind::Iconst(_)
-                | InstKind::ScoreLoad { .. }
-                | InstKind::RawCmd(_)
-                | InstKind::RawTest(_) => true,
+                InstKind::RawCmd(parts) | InstKind::RawTest(parts) => {
+                    !scorch_ir::ir::RawPart::values(parts).any(|x| x == v)
+                }
+                InstKind::Iconst(_) | InstKind::ScoreLoad { .. } => true,
             };
             if !ok {
                 return false;

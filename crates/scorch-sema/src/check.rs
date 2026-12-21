@@ -7,6 +7,7 @@ use scorch_syntax::diag::Diagnostic;
 use scorch_syntax::span::Span;
 
 use crate::arith::{self, ArithOp};
+use crate::template::{self, Piece};
 use crate::{Binding, Callee, FuncId, FuncInfo, LocalId, Sema, Ty};
 
 fn ty_from(t: TypeName) -> Ty {
@@ -172,6 +173,38 @@ impl<'a> Checker<'a> {
         if !valid_score_objective(&obj.value) {
             self.err("E0216", "invalid score holder/objective", obj.span);
         }
+    }
+
+    fn check_template(&mut self, lit: &ast::StrLit) {
+        let mut bindings = Vec::new();
+        for piece in template::split(&lit.value) {
+            if let Piece::Name(name) = piece {
+                if let Some(local) = self.lookup_local(&name) {
+                    if local.ty != Ty::Int {
+                        self.err(
+                            "E0217",
+                            format!("interpolated name `{name}` is not an int"),
+                            lit.span,
+                        );
+                    }
+                    bindings.push(Binding::Local(local.id));
+                } else if let Some(&idx) = self.const_by_name.get(&name) {
+                    let cty = self.consts[idx].ty;
+                    let cval = self.consts[idx].value;
+                    if cty != Ty::Int {
+                        self.err(
+                            "E0217",
+                            format!("interpolated name `{name}` is not an int"),
+                            lit.span,
+                        );
+                    }
+                    bindings.push(Binding::Const(cval));
+                } else {
+                    self.err("E0201", format!("unknown name `{name}`"), lit.span);
+                }
+            }
+        }
+        self.sema.template_uses.insert(lit.span, bindings);
     }
 
     fn collect(&mut self, files: &'a [ast::File]) {
@@ -1012,6 +1045,7 @@ impl<'a> Checker<'a> {
                 if lit.value.contains('\n') || lit.value.contains('\r') {
                     self.err("E0214", "newline in run string", lit.span);
                 }
+                self.check_template(lit);
                 false
             }
             Stmt::Block { block, .. } => self.check_block(block),
@@ -1102,6 +1136,7 @@ impl<'a> Checker<'a> {
                 if lit.value.trim().is_empty() {
                     self.err("E0216", "empty test condition", lit.span);
                 }
+                self.check_template(lit);
                 Ty::Bool
             }
         };

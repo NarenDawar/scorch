@@ -102,15 +102,17 @@ fn call_at(
                     let v = read(&values, *value);
                     env.scores.insert((holder.clone(), obj.clone()), v);
                 }
-                InstKind::RawCmd(s) => {
-                    env.raw_log.push(s.clone());
-                    apply_scoreboard_set(s, env);
+                InstKind::RawCmd(parts) => {
+                    let text = render_parts(parts, &values);
+                    env.raw_log.push(text.clone());
+                    apply_scoreboard_set(&text, env);
                 }
-                InstKind::RawTest(s) => {
+                InstKind::RawTest(parts) => {
+                    let text = render_parts(parts, &values);
                     let value = *env
                         .stubs
-                        .get(s)
-                        .ok_or_else(|| InterpError::UnstubbedTest(s.clone()))?;
+                        .get(&text)
+                        .ok_or_else(|| InterpError::UnstubbedTest(text.clone()))?;
                     write(&mut values, inst.result, i32::from(value));
                 }
             }
@@ -134,6 +136,17 @@ fn call_at(
 
 pub fn run_entry(m: &Module, f: FuncId, env: &mut Env) -> Result<Option<i32>, InterpError> {
     call(m, f, &[], env)
+}
+
+fn render_parts(parts: &[RawPart], values: &[i32]) -> String {
+    let mut out = String::new();
+    for part in parts {
+        match part {
+            RawPart::Lit(s) => out.push_str(s),
+            RawPart::Val(v) => out.push_str(&read(values, *v).to_string()),
+        }
+    }
+    out
 }
 
 fn apply_scoreboard_set(command: &str, env: &mut Env) {
@@ -473,6 +486,40 @@ fn spin(n: int) -> int {
             })
             .expect("spawn");
         assert_eq!(handle.join().expect("join"), Err(InterpError::CallDepth));
+    }
+
+    #[test]
+    fn interp_raw_cmd_interpolation() {
+        let src = r#"
+fn f() {
+    let z = -5;
+    for i in 0..3 {
+        run "tp @s {i} 64 {z}";
+    }
+}
+"#;
+        let module = compile_src(src);
+        let mut env = Env::new(1_000);
+        run_entry(&module, func_id(&module, "f"), &mut env).expect("run");
+        assert_eq!(
+            env.raw_log,
+            vec!["tp @s 0 64 -5", "tp @s 1 64 -5", "tp @s 2 64 -5"]
+        );
+    }
+
+    #[test]
+    fn interp_raw_test_interpolation() {
+        let src = r#"
+fn f() -> bool {
+    let n = 3;
+    return test("score @s hp matches {n}");
+}
+"#;
+        let module = compile_src(src);
+        let fid = func_id(&module, "f");
+        let mut env = Env::new(1_000);
+        env.stubs.insert("score @s hp matches 3".to_string(), true);
+        assert_eq!(run_entry(&module, fid, &mut env), Ok(Some(1)));
     }
 
     #[test]
