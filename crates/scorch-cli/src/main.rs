@@ -340,6 +340,8 @@ fn report_sim_error(err: &SimError) -> ExitCode {
         SimError::Parse { file, line, msg } => {
             format!("parse error in {}:{line}: {msg}", file.display())
         }
+        SimError::Storage(msg) => format!("storage error: {msg}"),
+        SimError::Macro(msg) => format!("macro error: {msg}"),
     };
     eprintln!("{message}");
     ExitCode::from(1)

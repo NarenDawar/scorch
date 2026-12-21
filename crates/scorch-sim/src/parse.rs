@@ -1,6 +1,7 @@
 use crate::cmd::{
-    Cmd, CmpKind, Cond, ExecPart, Holder, OpKind, Range, ResLoc, normalize_resloc,
+    Cmd, CmpKind, Cond, DataOp, ExecPart, Holder, OpKind, Range, ResLoc, normalize_resloc,
 };
+use crate::nbt::{Path, parse_path, parse_snbt};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseError {
@@ -69,6 +70,7 @@ pub fn parse_line(line: &str) -> Result<Option<Cmd>, ParseError> {
     let cmd = match first {
         "scoreboard" => parse_scoreboard(&toks)?,
         "function" => parse_function(&toks)?,
+        "data" => parse_data(line, &toks)?,
         "execute" => parse_execute(line, &toks)?,
         "return" => parse_return(line, &toks)?,
         _ => Cmd::Raw(line.to_string()),
@@ -199,7 +201,37 @@ fn parse_range(s: &str) -> Result<Range, ParseError> {
     }
 }
 
+fn parse_path_token(token: &str) -> Result<Path, ParseError> {
+    parse_path(token).map_err(ParseError::new)
+}
+
 fn parse_function(toks: &[Tok<'_>]) -> Result<Cmd, ParseError> {
+    if toks.len() >= 3 && toks[2].text == "with" {
+        if toks.len() < 5 || toks[3].text != "storage" {
+            return Err(ParseError::new(
+                "expected `function <namespace:path> with storage <id> [<path>]`",
+            ));
+        }
+        let arg = toks[1].text;
+        if arg.starts_with('#') {
+            return Err(ParseError::new("function tags cannot take storage arguments"));
+        }
+        if toks.len() > 6 {
+            return Err(ParseError::new(
+                "expected `function <namespace:path> with storage <id> [<path>]`",
+            ));
+        }
+        let path = if toks.len() == 6 {
+            Some(parse_path_token(toks[5].text)?)
+        } else {
+            None
+        };
+        return Ok(Cmd::FunctionWith {
+            loc: ResLoc(normalize_resloc(arg)),
+            storage: toks[4].text.to_string(),
+            path,
+        });
+    }
     if toks.len() != 2 {
         return Err(ParseError::new("expected `function <namespace:path>`"));
     }
@@ -208,6 +240,59 @@ fn parse_function(toks: &[Tok<'_>]) -> Result<Cmd, ParseError> {
         Ok(Cmd::FunctionTag(ResLoc(normalize_resloc(tag))))
     } else {
         Ok(Cmd::Function(ResLoc(normalize_resloc(arg))))
+    }
+}
+
+fn parse_data(line: &str, toks: &[Tok<'_>]) -> Result<Cmd, ParseError> {
+    let action = toks
+        .get(1)
+        .ok_or_else(|| ParseError::new("incomplete data command"))?
+        .text;
+    match action {
+        "modify" => {
+            if toks.len() < 8
+                || toks.get(2).is_none_or(|t| t.text != "storage")
+                || toks.get(6).is_none_or(|t| t.text != "value")
+            {
+                return Err(ParseError::new(
+                    "expected `data modify storage <id> <path> <set|append> value <snbt>`",
+                ));
+            }
+            let op = match toks[5].text {
+                "set" => DataOp::Set,
+                "append" => DataOp::Append,
+                other => {
+                    return Err(ParseError::new(format!(
+                        "unsupported data modify operation `{other}`"
+                    )));
+                }
+            };
+            let value_text = line[toks[7].start..].trim();
+            let value = parse_snbt(value_text).map_err(ParseError::new)?;
+            Ok(Cmd::DataModify {
+                storage: toks[3].text.to_string(),
+                path: parse_path_token(toks[4].text)?,
+                op,
+                value,
+            })
+        }
+        "remove" | "get" => {
+            if toks.len() != 5 || toks[2].text != "storage" {
+                return Err(ParseError::new(format!(
+                    "expected `data {action} storage <id> <path>`"
+                )));
+            }
+            let storage = toks[3].text.to_string();
+            let path = parse_path_token(toks[4].text)?;
+            if action == "remove" {
+                Ok(Cmd::DataRemove { storage, path })
+            } else {
+                Ok(Cmd::DataGet { storage, path })
+            }
+        }
+        other => Err(ParseError::new(format!(
+            "unsupported data subcommand `{other}`"
+        ))),
     }
 }
 
@@ -335,9 +420,31 @@ fn parse_execute(line: &str, toks: &[Tok<'_>]) -> Result<Cmd, ParseError> {
                     return Err(ParseError::new("incomplete `execute store`"));
                 }
                 let kind = toks[i + 1].text;
-                if toks[i + 2].text != "score" {
+                let target = toks[i + 2].text;
+                if target == "storage" {
+                    if kind != "result" {
+                        return Err(ParseError::new(
+                            "only `execute store result storage` is supported",
+                        ));
+                    }
+                    if i + 6 >= toks.len()
+                        || toks[i + 5].text != "int"
+                        || toks[i + 6].text != "1"
+                    {
+                        return Err(ParseError::new(
+                            "expected `execute store result storage <id> <path> int 1`",
+                        ));
+                    }
+                    parts.push(ExecPart::StoreResultStorage {
+                        storage: toks[i + 3].text.to_string(),
+                        path: parse_path_token(toks[i + 4].text)?,
+                    });
+                    i += 7;
+                    continue;
+                }
+                if target != "score" {
                     return Err(ParseError::new(
-                        "only `execute store <result|success> score` is supported",
+                        "only `execute store <result|success> score` or `store result storage` is supported",
                     ));
                 }
                 let h = holder(toks[i + 3].text, toks[i + 4].text);

@@ -42,6 +42,11 @@ pub fn load_pack(dir: &Path) -> Result<Pack, SimError> {
                 let text = fs::read_to_string(&file).map_err(|e| io_error(&file, &e))?;
                 let mut cmds = Vec::new();
                 for (idx, line) in text.lines().enumerate() {
+                    let trimmed = line.trim();
+                    if let Some(rest) = trimmed.strip_prefix('$') {
+                        cmds.push(Cmd::Macro(rest.to_string()));
+                        continue;
+                    }
                     match parse_line(line) {
                         Ok(Some(cmd)) => cmds.push(cmd),
                         Ok(None) => {}

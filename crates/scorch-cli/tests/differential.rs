@@ -101,6 +101,7 @@ fn collect_cmd_keys(cmd: &Cmd, keys: &mut BTreeSet<(String, String)>) {
                 match part {
                     ExecPart::If(cond) | ExecPart::Unless(cond) => collect_cond_keys(cond, keys),
                     ExecPart::StoreResult(h) | ExecPart::StoreSuccess(h) => note(h, keys),
+                    ExecPart::StoreResultStorage { .. } => {}
                 }
             }
             if let Some(inner) = run {
@@ -113,7 +114,12 @@ fn collect_cmd_keys(cmd: &Cmd, keys: &mut BTreeSet<(String, String)>) {
         | Cmd::FunctionTag(_)
         | Cmd::Return(_)
         | Cmd::ReturnFail
-        | Cmd::Raw(_) => {}
+        | Cmd::Raw(_)
+        | Cmd::FunctionWith { .. }
+        | Cmd::DataModify { .. }
+        | Cmd::DataRemove { .. }
+        | Cmd::DataGet { .. }
+        | Cmd::Macro(_) => {}
     }
 }
 
