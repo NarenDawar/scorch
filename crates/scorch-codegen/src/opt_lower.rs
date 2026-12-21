@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use scorch_ir::callgraph::scc_ids;
 use scorch_ir::cfg_utils::reverse_postorder;
 use scorch_ir::ir::{BlockId, InstKind, Module};
 use scorch_sema::FuncId;
@@ -17,6 +18,16 @@ pub fn lower_module_opt(
     m: &Module,
     names: &Names,
     map: &SourceMap,
+) -> (BTreeMap<String, Vec<String>>, BTreeSet<i32>) {
+    let scc = scc_ids(m);
+    lower_module_opt_with_scc(m, names, map, &scc)
+}
+
+pub(crate) fn lower_module_opt_with_scc(
+    m: &Module,
+    names: &Names,
+    map: &SourceMap,
+    scc: &[Option<usize>],
 ) -> (BTreeMap<String, Vec<String>>, BTreeSet<i32>) {
     let mut out = BTreeMap::new();
     let mut consts = BTreeSet::new();
@@ -55,6 +66,8 @@ pub fn lower_module_opt(
                 names,
                 obj: obj.clone(),
                 consts: &mut consts,
+                live: &live,
+                scc,
             };
             for &b in &reverse_postorder(f) {
                 selected.insert(b, select_block(&mut cx, b, map));
@@ -145,6 +158,37 @@ mod tests {
 
     fn lines_of(out: &BTreeMap<String, Vec<String>>) -> Vec<&String> {
         out.values().flatten().collect()
+    }
+
+    fn render(out: &BTreeMap<String, Vec<String>>) -> String {
+        let mut text = String::new();
+        for (key, lines) in out {
+            text.push_str(key);
+            text.push('\n');
+            for line in lines {
+                text.push_str("  ");
+                text.push_str(line);
+                text.push('\n');
+            }
+        }
+        text
+    }
+
+    #[test]
+    fn recursive_fib_o2_snapshot() {
+        let src = r#"
+fn fib(n: int) -> int {
+    if n <= 1 {
+        return n;
+    }
+    return fib(n - 1) + fib(n - 2);
+}
+export fn main() -> int {
+    return fib(10);
+}
+"#;
+        let (out, _) = lower(src);
+        insta::assert_snapshot!("recursive_fib_o2", render(&out));
     }
 
     #[test]

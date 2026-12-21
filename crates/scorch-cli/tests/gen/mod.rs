@@ -51,6 +51,8 @@ const ARITH: [&str; 5] = ["+", "-", "*", "/", "%"];
 const ASSIGN_OPS: [&str; 6] = ["=", "+=", "-=", "*=", "/=", "%="];
 
 pub fn generate(seed: u64) -> String {
+    let mut rec_rng = Rng::new(seed ^ 0xD1B5_4A32_D192_ED03);
+    let with_recursion = rec_rng.chance(4);
     let mut g = Gen {
         rng: Rng::new(seed),
         next_local: 0,
@@ -105,8 +107,49 @@ pub fn generate(seed: u64) -> String {
         let args: Vec<String> = (0..argc).map(|_| g.int_expr(1)).collect();
         prelude.push(format!("h{func}({});", args.join(", ")));
     }
+    let mut helpers = String::new();
+    if with_recursion {
+        let hit_bound = |g: &mut Gen, rec_rng: &mut Rng| {
+            if rec_rng.chance(2) {
+                format!("{}", rec_rng.below(11))
+            } else {
+                format!("max(0, ({} % 8))", g.int_expr(2))
+            }
+        };
+        let n_expr = hit_bound(&mut g, &mut rec_rng);
+        let a_expr = g.int_expr(2);
+        let holder = HOLDERS[rec_rng.below(HOLDERS.len() as u32) as usize];
+        let t_expr = match rec_rng.below(3) {
+            0 => "(n * 3 + a)".to_string(),
+            1 => "(a - n * 2)".to_string(),
+            _ => "(n * n + a)".to_string(),
+        };
+        let next_a = match rec_rng.below(3) {
+            0 => "(a + n)".to_string(),
+            1 => "(a * 2 + 1)".to_string(),
+            _ => "(a - n)".to_string(),
+        };
+        prelude.push(format!(
+            "score(\"{holder}\", \"g\") = rec0({n_expr}, {a_expr});"
+        ));
+        helpers.push_str(&format!(
+            "\nfn rec0(n: int, a: int) -> int {{\n    if n <= 0 {{\n        return a;\n    }}\n    let t = {t_expr};\n    let r = rec0(n - 1, {next_a});\n    return r + t;\n}}\n"
+        ));
+        if rec_rng.chance(3) {
+            let mutual_n = hit_bound(&mut g, &mut rec_rng);
+            let mutual_holder =
+                HOLDERS[rec_rng.below(HOLDERS.len() as u32) as usize];
+            prelude.push(format!(
+                "score(\"{mutual_holder}\", \"g\") = even0({mutual_n});"
+            ));
+            helpers.push_str(
+                "\nfn even0(n: int) -> int {\n    if n <= 0 {\n        return 1;\n    }\n    return odd0(n - 1);\n}\n\nfn odd0(n: int) -> int {\n    if n <= 0 {\n        return 0;\n    }\n    return even0(n - 1);\n}\n",
+            );
+        }
+    }
     let (body, _) = g.gen_block(2, 0, &prelude);
     out.push_str(&format!("export fn main() {body}"));
+    out.push_str(&helpers);
     out
 }
 

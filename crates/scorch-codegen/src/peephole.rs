@@ -382,4 +382,36 @@ mod tests {
         optimize(&mut files, &protected);
         assert_eq!(files["d:caller"], file(&["function d:callee"]));
     }
+
+    #[test]
+    fn storage_stack_commands_are_barriers() {
+        let mut files = BTreeMap::new();
+        let unchanged = file(&[
+            "scoreboard players operation $f0.r1 __d += $f0.r2 __d",
+            "data modify storage d:__ s append value {}",
+            "execute store result storage d:__ s[-1].h0 int 1 run scoreboard players get $f0.r1 __d",
+            "execute store result storage d:__ s[-1].h1 int 1 run scoreboard players get $f0.r2 __d",
+            "execute store result score $f0.r1 __d run data get storage d:__ s[-1].h0",
+            "data remove storage d:__ s[-1]",
+            "scoreboard players operation $f0.t0 __d = $f0.r1 __d",
+            "scoreboard players operation $f0.r1 __d = $f0.r2 __d",
+            "scoreboard players operation $f0.r2 __d = $f0.t0 __d",
+        ]);
+        files.insert("d:f".to_string(), unchanged.clone());
+        let protected: BTreeSet<String> = ["d:f".to_string()].into_iter().collect();
+        optimize(&mut files, &protected);
+        assert_eq!(files["d:f"], unchanged);
+
+        let mut files = BTreeMap::new();
+        let unchanged = file(&[
+            "scoreboard players operation $f0.r1 __d += $f0.r2 __d",
+            "execute store result score $f0.r1 __d run data get storage d:__ s[-1].h0",
+            "scoreboard players operation $f0.t0 __d = $f0.r1 __d",
+            "scoreboard players operation $f0.r1 __d = $f0.r2 __d",
+            "scoreboard players operation $f0.r2 __d = $f0.t0 __d",
+        ]);
+        files.insert("d:f".to_string(), unchanged.clone());
+        optimize(&mut files, &protected);
+        assert_eq!(files["d:f"], unchanged);
+    }
 }

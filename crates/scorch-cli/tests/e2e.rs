@@ -14,6 +14,7 @@ struct Spec {
     calls: Vec<String>,
     expects: Vec<(String, String, i32)>,
     stubs: Vec<(String, bool)>,
+    limit: Option<u64>,
     error: Option<String>,
     sim_error: Option<String>,
 }
@@ -46,6 +47,14 @@ fn parse_spec(text: &str) -> Spec {
                 other => panic!("bad stub value `{other}`: {trimmed}"),
             };
             spec.stubs.push((cond.trim().to_string(), flag));
+        } else if let Some(value) = rest.strip_prefix("limit:") {
+            assert!(spec.limit.is_none(), "duplicate limit header: {trimmed}");
+            spec.limit = Some(
+                value
+                    .trim()
+                    .parse()
+                    .unwrap_or_else(|_| panic!("bad limit header: {trimmed}")),
+            );
         } else if let Some(code) = rest.strip_prefix("error:") {
             assert!(spec.error.is_none(), "duplicate error header: {trimmed}");
             spec.error = Some(code.trim().to_string());
@@ -120,7 +129,7 @@ fn run_program(path: &Path) {
             ),
         };
         let mut machine = Machine::new(pack);
-        machine.chain_limit = CHAIN_LIMIT;
+        machine.chain_limit = spec.limit.unwrap_or(CHAIN_LIMIT);
         for (cond, value) in &spec.stubs {
             machine.stubs.insert(cond.clone(), *value);
         }
