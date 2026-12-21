@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use scorch_ir::dom::{dominates, idoms};
-use scorch_ir::{Block, BlockCall, BlockId, Function, Inst, InstKind, Module, Terminator, Value};
+use scorch_ir::{Block, BlockCall, BlockId, Function, Inst, InstKind, Module, RawPart, Terminator, Value};
 
 use crate::Pass;
 use crate::ssa_update::{block_uses_value, rewrite_uses};
@@ -72,6 +72,16 @@ fn map_call(call: &BlockCall, map: &HashMap<Value, Value>) -> BlockCall {
     }
 }
 
+fn map_parts(parts: &[RawPart], map: &HashMap<Value, Value>) -> Vec<RawPart> {
+    parts
+        .iter()
+        .map(|part| match part {
+            RawPart::Lit(text) => RawPart::Lit(text.clone()),
+            RawPart::Val(v) => RawPart::Val(map_value(map, *v)),
+        })
+        .collect()
+}
+
 fn map_kind(kind: &InstKind, map: &HashMap<Value, Value>) -> InstKind {
     match kind {
         InstKind::Iconst(n) => InstKind::Iconst(*n),
@@ -99,8 +109,8 @@ fn map_kind(kind: &InstKind, map: &HashMap<Value, Value>) -> InstKind {
             obj: obj.clone(),
             value: map_value(map, *value),
         },
-        InstKind::RawCmd(cmd) => InstKind::RawCmd(cmd.clone()),
-        InstKind::RawTest(test) => InstKind::RawTest(test.clone()),
+        InstKind::RawCmd(parts) => InstKind::RawCmd(map_parts(parts, map)),
+        InstKind::RawTest(parts) => InstKind::RawTest(map_parts(parts, map)),
     }
 }
 
@@ -417,6 +427,33 @@ fn break_loop(n: int) -> int {
             "second rotate run must be a no-op"
         );
         assert_eq!(verify(&after), Ok(()));
+    }
+
+    #[test]
+    fn rotate_rewrites_interpolated_uses() {
+        let src = r#"
+fn walk(n: int) {
+    var i = 0;
+    while i < n {
+        run "say {i}";
+        i += 1;
+    }
+    run "say done {i}";
+}
+"#;
+        let before = compile(src);
+        assert_eq!(verify(&before), Ok(()));
+        let mut after = before.clone();
+        assert!(Rotate.run(&mut after));
+        assert_eq!(verify(&after), Ok(()));
+        let index = before.funcs.iter().position(|f| f.name == "walk").expect("walk");
+        for n in [0, 1, 3] {
+            let mut env_before = Env::new(1_000_000);
+            call(&before, FuncId(index as u32), &[n], &mut env_before).expect("before");
+            let mut env_after = Env::new(1_000_000);
+            call(&after, FuncId(index as u32), &[n], &mut env_after).expect("after");
+            assert_eq!(env_before.raw_log, env_after.raw_log, "n = {n}");
+        }
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use scorch_ir::{Block, BlockCall, BlockId, Function, InstKind, Terminator, Value};
+use scorch_ir::{Block, BlockCall, BlockId, Function, InstKind, RawPart, Terminator, Value};
 
 use crate::replace_all_uses;
 
@@ -58,10 +58,10 @@ pub(crate) fn block_uses_value(block: &Block, value: Value) -> bool {
             InstKind::Neg(a) | InstKind::Not(a) | InstKind::Copy(a) => *a == value,
             InstKind::Call(_, args) => args.contains(&value),
             InstKind::ScoreStore { value: stored, .. } => *stored == value,
-            InstKind::Iconst(_)
-            | InstKind::ScoreLoad { .. }
-            | InstKind::RawCmd(_)
-            | InstKind::RawTest(_) => false,
+            InstKind::RawCmd(parts) | InstKind::RawTest(parts) => {
+                RawPart::values(parts).any(|v| v == value)
+            }
+            InstKind::Iconst(_) | InstKind::ScoreLoad { .. } => false,
         };
         if used {
             return true;
@@ -102,10 +102,14 @@ fn rewrite_block(block: &mut Block, old: Value, new: Value) {
             InstKind::Neg(a) | InstKind::Not(a) | InstKind::Copy(a) => sub_value(a, old, new),
             InstKind::Call(_, args) => sub_args(args, old, new),
             InstKind::ScoreStore { value, .. } => sub_value(value, old, new),
-            InstKind::Iconst(_)
-            | InstKind::ScoreLoad { .. }
-            | InstKind::RawCmd(_)
-            | InstKind::RawTest(_) => {}
+            InstKind::RawCmd(parts) | InstKind::RawTest(parts) => {
+                for part in parts {
+                    if let RawPart::Val(v) = part {
+                        sub_value(v, old, new);
+                    }
+                }
+            }
+            InstKind::Iconst(_) | InstKind::ScoreLoad { .. } => {}
         }
     }
     match &mut block.term {
