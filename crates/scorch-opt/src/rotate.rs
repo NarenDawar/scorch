@@ -135,23 +135,23 @@ fn has_use_outside(
     false
 }
 
+const MAX_ROTATIONS: usize = 16;
+
 fn rotate_function(f: &mut Function) -> bool {
     let mut any = false;
-    loop {
-        let mut changed = false;
-        let mut idx = 1usize;
-        while idx < f.blocks.len() {
-            let doms = idoms(f);
-            if rotate_block(f, idx, &doms) {
-                changed = true;
-                any = true;
-            }
-            idx += 1;
+    let mut rotations = 0usize;
+    let block_count = f.blocks.len();
+    let mut doms = idoms(f);
+    let mut idx = 1usize;
+    while idx < block_count && rotations < MAX_ROTATIONS {
+        if rotate_block(f, idx, &doms) {
+            any = true;
+            rotations += 1;
+            doms = idoms(f);
         }
-        if !changed {
-            return any;
-        }
+        idx += 1;
     }
+    any
 }
 
 fn rotate_block(f: &mut Function, j_idx: usize, doms: &[Option<BlockId>]) -> bool {
@@ -187,16 +187,71 @@ fn rotate_block(f: &mut Function, j_idx: usize, doms: &[Option<BlockId>]) -> boo
             Terminator::Return(_) | Terminator::Unreachable => {}
         }
     }
-    let mut has_back = false;
+    let mut back_preds = Vec::new();
     let mut has_non_back = false;
     for &(src_idx, _, _) in &incoming {
         if dominates(doms, j_id, BlockId(src_idx as u32)) {
-            has_back = true;
+            back_preds.push(src_idx);
         } else {
             has_non_back = true;
         }
     }
-    if !has_back || !has_non_back {
+    if back_preds.is_empty() || !has_non_back {
+        return false;
+    }
+    for &src_idx in &back_preds {
+        match &f.blocks[src_idx].term {
+            Terminator::Jump(call) if call.block == j_id => {}
+            _ => return false,
+        }
+    }
+
+    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); f.blocks.len()];
+    for (src_idx, block) in f.blocks.iter().enumerate() {
+        match &block.term {
+            Terminator::Jump(call) => {
+                if let Some(list) = preds.get_mut(call.block.0 as usize) {
+                    list.push(src_idx);
+                }
+            }
+            Terminator::Branch { then, els, .. } => {
+                for target in [then.block, els.block] {
+                    if let Some(list) = preds.get_mut(target.0 as usize) {
+                        list.push(src_idx);
+                    }
+                }
+            }
+            Terminator::Return(_) | Terminator::Unreachable => {}
+        }
+    }
+    let mut loop_blocks: HashSet<usize> = HashSet::new();
+    loop_blocks.insert(j_idx);
+    let mut worklist: Vec<usize> = Vec::new();
+    for &p in &back_preds {
+        if loop_blocks.insert(p) {
+            worklist.push(p);
+        }
+    }
+    while let Some(b) = worklist.pop() {
+        for &p in &preds[b] {
+            if p == j_idx {
+                continue;
+            }
+            if loop_blocks.insert(p) {
+                worklist.push(p);
+            }
+        }
+    }
+    let (then_in, els_in) = {
+        let Terminator::Branch { then, els, .. } = &f.blocks[j_idx].term else {
+            unreachable!("rotate: expected branch")
+        };
+        (
+            loop_blocks.contains(&(then.block.0 as usize)),
+            loop_blocks.contains(&(els.block.0 as usize)),
+        )
+    };
+    if then_in == els_in {
         return false;
     }
 
@@ -413,6 +468,38 @@ fn is_prime(n: int) -> int {
     return 1;
 }
 "#;
+
+    #[test]
+    fn rotate_does_not_peel_body() {
+        let rem_blocks = |m: &Module| {
+            m.funcs[0]
+                .blocks
+                .iter()
+                .filter(|b| {
+                    b.insts.iter().any(|inst| {
+                        matches!(
+                            inst.kind,
+                            InstKind::Binary(scorch_ir::BinOp::Rem, _, _)
+                        )
+                    })
+                })
+                .count()
+        };
+
+        let mut m = compile(IS_PRIME_SRC);
+        assert_eq!(verify(&m), Ok(()));
+        let mut pass = Rotate;
+        assert!(pass.run(&mut m));
+        assert_eq!(verify(&m), Ok(()));
+        assert!(!pass.run(&mut m));
+        assert_eq!(verify(&m), Ok(()));
+        assert_eq!(rem_blocks(&m), 1, "loop body was duplicated");
+
+        let mut opt = compile(IS_PRIME_SRC);
+        optimize(&mut opt, OptLevel::O2);
+        assert_eq!(verify(&opt), Ok(()));
+        assert_eq!(rem_blocks(&opt), 1, "O2 duplicated the loop body");
+    }
 
     #[test]
     fn rotate_folds_entry() {
