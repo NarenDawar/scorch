@@ -213,11 +213,11 @@ impl<'a> Checker<'a> {
                                 f.name.span,
                             );
                         }
-                        if (f.export || tick || load) && !f.params.is_empty() {
+                        if (tick || load) && !f.params.is_empty() {
                             self.err(
                                 "E0209",
                                 format!(
-                                    "exported/tick/load function `{}` cannot take parameters",
+                                    "tick/load function `{}` cannot take parameters",
                                     f.name.name
                                 ),
                                 f.name.span,

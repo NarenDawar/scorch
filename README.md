@@ -23,13 +23,31 @@ cargo run -p scorch-cli -- run examples/sum_squares main
 prints the result (if the function returns a value), the executed command count
 and any raw commands.
 
+## Calling exported functions from commands
+
+With a pack namespace `demo`, hand-written commands call an exported function by
+setting its argument holders in the `__demo` objective, running the function,
+then reading `$<name>.ret __demo`:
+
+```mcfunction
+scoreboard players set $add.arg0 __demo 30
+scoreboard players set $add.arg1 __demo 12
+function demo:add
+scoreboard players get $add.ret __demo
+```
+
+The call may overwrite the argument holders, so set them again before the next
+call.
+
 ## End-to-end tests
 
 The programs under `crates/scorch-cli/tests/programs/*.sco` are data-driven tests
 run by `crates/scorch-cli/tests/e2e.rs`. Each program has header comments:
 
+- `// set: <holder> <obj> = <n>` sets a score before the next action
 - `// call: <fn>` starts an exported function (one or more)
-- `// expect: <holder> <obj> = <n>` checks a score
+- `// check: <holder> <obj> = <n>` checks a score at that point in the actions
+- `// expect: <holder> <obj> = <n>` checks a score after all actions
 - `// stub: <condition> = true|false` stubs a raw `execute` condition
 - `// error: <code>` expects a compile diagnostic
 - `// sim-error: chain-limit` expects the simulator to hit the chain limit
@@ -125,5 +143,4 @@ optimizing back end, benchmarks) are complete.
   using e.g. `execute as/at` cannot be simulated.
 - `for i in a..=2147483647` never terminates.
 - Recursion is rejected (`E0211`).
-- Exported functions take no parameters.
 - Loops with constant trip counts are not unrolled.
