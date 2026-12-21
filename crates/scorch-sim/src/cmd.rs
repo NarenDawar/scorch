@@ -1,3 +1,5 @@
+use crate::nbt::{Nbt, Path};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cmd {
     ObjectiveAdd(String),
@@ -9,10 +11,36 @@ pub enum Cmd {
     Execute(Vec<ExecPart>, Option<Box<Cmd>>),
     Function(ResLoc),
     FunctionTag(ResLoc),
+    FunctionWith {
+        loc: ResLoc,
+        storage: String,
+        path: Option<Path>,
+    },
+    DataModify {
+        storage: String,
+        path: Path,
+        op: DataOp,
+        value: Nbt,
+    },
+    DataRemove {
+        storage: String,
+        path: Path,
+    },
+    DataGet {
+        storage: String,
+        path: Path,
+    },
+    Macro(String),
     Return(i32),
     ReturnFail,
     ReturnRun(Box<Cmd>),
     Raw(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DataOp {
+    Set,
+    Append,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +68,7 @@ pub enum ExecPart {
     Unless(Cond),
     StoreResult(Holder),
     StoreSuccess(Holder),
+    StoreResultStorage { storage: String, path: Path },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
