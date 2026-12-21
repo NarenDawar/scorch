@@ -1,11 +1,18 @@
+use scorch_ir::callgraph::scc_ids;
 use scorch_ir::{InstKind, Module};
 
 pub fn pure_functions(m: &Module) -> Vec<bool> {
+    let scc = scc_ids(m);
     let mut pure = vec![true; m.funcs.len()];
     loop {
         let mut changed = false;
         for (i, f) in m.funcs.iter().enumerate() {
             if !pure[i] {
+                continue;
+            }
+            if scc[i].is_some() {
+                pure[i] = false;
+                changed = true;
                 continue;
             }
             let impure = f.blocks.iter().flat_map(|b| &b.insts).any(|inst| {
@@ -21,8 +28,31 @@ pub fn pure_functions(m: &Module) -> Vec<bool> {
             if impure {
                 pure[i] = false;
                 changed = true;
-            }
-        }
+    }
+
+    #[test]
+    fn purity_marks_recursive_and_callers_impure() {
+        let src = r#"
+fn rec(n: int) -> int {
+    if n <= 0 { return 0; }
+    return rec(n - 1);
+}
+fn calls_rec(n: int) -> int { return rec(n) + 1; }
+fn leaf(x: int) -> int { return x + 1; }
+"#;
+        let m = compile(src);
+        let got: Vec<(&str, bool)> = m
+            .funcs
+            .iter()
+            .zip(pure_functions(&m))
+            .map(|(f, p)| (f.name.as_str(), p))
+            .collect();
+        assert_eq!(
+            got,
+            vec![("rec", false), ("calls_rec", false), ("leaf", true)]
+        );
+    }
+}
         if !changed {
             return pure;
         }

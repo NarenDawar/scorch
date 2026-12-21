@@ -1,4 +1,5 @@
 pub mod build;
+pub mod callgraph;
 pub mod cfg_utils;
 pub mod dom;
 pub mod interp;

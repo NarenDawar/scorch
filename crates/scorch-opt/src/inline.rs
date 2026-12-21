@@ -1,3 +1,4 @@
+use scorch_ir::callgraph::scc_ids;
 use scorch_ir::cfg_utils::remove_unreachable;
 use scorch_ir::{
     Block, BlockCall, BlockId, Function, Inst, InstKind, Module, Terminator, Value,
@@ -56,7 +57,7 @@ fn find_site(m: &Module, budget: usize) -> Option<(usize, usize, usize, usize)> 
                     continue;
                 };
                 let g = fid.0 as usize;
-                if g == fi || g >= m.funcs.len() {
+                if g == fi || g >= m.funcs.len() || scc[g].is_some() {
                     continue;
                 }
                 let callee = &m.funcs[g];
@@ -360,6 +361,25 @@ export fn main() -> int {
         assert!(changed);
         assert!(!after.contains("call "), "{after}");
         insta::assert_snapshot!("inline_nested", before_after(&before, &after));
+    }
+
+    #[test]
+    fn no_inline_recursive_callee() {
+        let (changed, _, after) = inline_src(
+            r#"
+fn rec(n: int) -> int {
+    if n <= 0 {
+        return 0;
+    }
+    return 1 + rec(n - 1);
+}
+export fn main() -> int {
+    return rec(3);
+}
+"#,
+        );
+        assert!(!changed);
+        assert!(after.contains("call "), "{after}");
     }
 
     #[test]
