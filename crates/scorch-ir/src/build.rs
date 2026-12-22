@@ -250,6 +250,7 @@ impl<'a> Builder<'a> {
                 let parts = self.lower_raw_parts(lit, expr.span);
                 Some(self.emit_val(InstKind::RawTest(parts), Ty::Bool, expr.span))
             }
+            ExprKind::Index(_, _) => unreachable!("arrays: lowered in the next task"),
         }
     }
 
@@ -565,6 +566,7 @@ impl<'a> Builder<'a> {
                     }
                 }
             }
+            Place::Index { .. } => unreachable!("arrays: lowered in the next task"),
         }
     }
 

@@ -9,6 +9,7 @@ pub struct File {
 pub enum Item {
     Fn(FnDecl),
     Const(ConstDecl),
+    Array(ArrayDecl),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +28,14 @@ pub struct ConstDecl {
     pub name: Ident,
     pub ty: TypeName,
     pub value: Expr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArrayDecl {
+    pub name: Ident,
+    pub elem: TypeName,
+    pub size: Expr,
     pub span: Span,
 }
 
@@ -116,6 +125,7 @@ pub struct StrLit {
 pub enum Place {
     Var(Ident),
     Score { holder: StrLit, obj: StrLit },
+    Index { name: Ident, index: Box<Expr> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -138,6 +148,7 @@ pub enum ExprKind {
     Call(Ident, Vec<Expr>),
     Score { holder: StrLit, obj: StrLit },
     Test(StrLit),
+    Index(Ident, Box<Expr>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

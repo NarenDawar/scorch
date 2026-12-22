@@ -11,6 +11,9 @@ pub mod template;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FuncId(pub u32);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ArrayId(pub u32);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LocalId(pub u32);
 
@@ -35,6 +38,13 @@ pub enum Callee {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArrayInfo {
+    pub name: String,
+    pub elem: Ty,
+    pub len: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FuncInfo {
     pub name: String,
     pub export: bool,
@@ -56,6 +66,8 @@ pub struct Sema {
     pub decls: HashMap<Span, LocalId>,
     pub assign_targets: HashMap<Span, LocalId>,
     pub callees: HashMap<ExprId, Callee>,
+    pub arrays: Vec<ArrayInfo>,
+    pub array_uses: HashMap<Span, ArrayId>,
 }
 
 pub fn analyze(files: &[ast::File]) -> Result<Sema, Vec<Diagnostic>> {
@@ -668,6 +680,232 @@ fn f() -> int {
         assert_eq!(sema.assign_targets.len(), 1);
         assert_eq!(sema.assign_targets.values().next(), Some(&LocalId(0)));
         assert!(sema.uses.values().any(|b| *b == Binding::Local(LocalId(0))));
+    }
+
+    #[test]
+    fn arrays_metadata_and_uses() {
+        let src = r#"
+const N: int = 4;
+var a: [int; N * 2];
+var b: [bool; 3];
+fn f(i: int) -> int {
+    a[0] = 1;
+    a[1] += 2;
+    b[i] = true;
+    return a[i] + 1;
+}
+"#;
+        let sema = analyze_src(&[src]).expect("no errors");
+        assert_eq!(sema.arrays.len(), 2);
+        assert_eq!(sema.arrays[0].name, "a");
+        assert_eq!(sema.arrays[0].elem, Ty::Int);
+        assert_eq!(sema.arrays[0].len, 8);
+        assert_eq!(sema.arrays[1].name, "b");
+        assert_eq!(sema.arrays[1].elem, Ty::Bool);
+        assert_eq!(sema.arrays[1].len, 3);
+        assert_eq!(sema.array_uses.len(), 4);
+        let mut names: Vec<String> = sema
+            .array_uses
+            .keys()
+            .map(|span| span_text(&[src], *span))
+            .collect();
+        names.sort();
+        assert_eq!(names, vec!["a", "a", "a", "b"]);
+    }
+
+    #[test]
+    fn e0202_array_top_level_conflicts() {
+        for src in [
+            "var a: [int; 2]; fn a() {}",
+            "fn a() {} var a: [int; 2];",
+            "var a: [int; 2]; const a: int = 1;",
+            "const a: int = 1; var a: [int; 2];",
+            "var a: [int; 2]; var a: [bool; 3];",
+        ] {
+            let srcs = [src];
+            let ds = errors_of(&srcs);
+            code(&ds, "E0202");
+        }
+        for src in ["var min: [int; 2];", "var max: [int; 2];"] {
+            let srcs = [src];
+            let ds = errors_of(&srcs);
+            let d = code(&ds, "E0202");
+            assert!(d.labels.is_empty());
+            assert!(d.message.contains("builtin"), "{}", d.message);
+        }
+    }
+
+    #[test]
+    fn array_size_rules() {
+        let srcs = ["var a: [int; true];"];
+        let ds = errors_of(&srcs);
+        code(&ds, "E0218");
+
+        for src in ["var a: [int; 0];", "var a: [int; -1];"] {
+            let srcs = [src];
+            let ds = errors_of(&srcs);
+            let d = code(&ds, "E0224");
+            assert_eq!(d.message, "array `a` must have at least 1 element");
+            assert_eq!(span_text(&srcs, d.primary), "a");
+        }
+
+        let srcs = ["var a: [int; 10000]; var b: [int; 10000];"];
+        let ds = errors_of(&srcs);
+        let d = code(&ds, "E0224");
+        assert_eq!(
+            d.message,
+            "arrays hold 20000 elements in total; the limit is 16384"
+        );
+        assert_eq!(span_text(&srcs, d.primary), "b");
+        assert_eq!(ds.iter().filter(|d| d.code == "E0224").count(), 1);
+
+        let srcs = ["var a: [int; 16384];"];
+        let sema = analyze_src(&srcs).expect("16384 accepted");
+        assert_eq!(sema.arrays[0].len, 16384);
+    }
+
+    #[test]
+    fn bad_array_declaration_does_not_cascade() {
+        for src in [
+            "var a: [int; 0]; fn f() -> int { return a[5]; }",
+            "var a: [int; true]; fn f() -> int { return a[5]; }",
+        ] {
+            let srcs = [src];
+            let ds = errors_of(&srcs);
+            assert!(
+                !ds.iter()
+                    .any(|d| matches!(d.code, "E0201" | "E0223")),
+                "{ds:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn e0225_indexing_non_array() {
+        let cases = [
+            ("fn f() { let x = 1; let y = x[0]; }", "x"),
+            ("const C: int = 1; fn f() { let y = C[0]; }", "C"),
+            (
+                "fn g() -> int { return 1; } fn f() { let y = g[0]; }",
+                "g",
+            ),
+        ];
+        for (src, name) in cases {
+            let srcs = [src];
+            let ds = errors_of(&srcs);
+            let d = code(&ds, "E0225");
+            assert_eq!(d.message, format!("`{name}` is not an array"));
+            assert_eq!(span_text(&srcs, d.primary), name);
+        }
+    }
+
+    #[test]
+    fn e0201_index_unknown_suggests_array() {
+        let srcs = ["var total: [int; 2]; fn f() { let y = totl[0]; }"];
+        let ds = errors_of(&srcs);
+        let d = code(&ds, "E0201");
+        assert_eq!(d.help.as_deref(), Some("did you mean `total`?"));
+    }
+
+    #[test]
+    fn e0225_array_needs_index() {
+        for (src, primary) in [
+            ("var a: [int; 2]; fn f() { let y = a; }", "a"),
+            ("var a: [int; 2]; fn f() { a = 1; }", "a"),
+            (
+                "var a: [int; 2]; fn f() { run \"say {a}\"; }",
+                "\"say {a}\"",
+            ),
+        ] {
+            let srcs = [src];
+            let ds = errors_of(&srcs);
+            let d = code(&ds, "E0225");
+            assert_eq!(d.message, "array `a` needs an index");
+            assert_eq!(d.help.as_deref(), Some("write `a[i]`"));
+            assert_eq!(span_text(&srcs, d.primary), primary);
+        }
+    }
+
+    #[test]
+    fn array_index_type_and_element_types() {
+        let srcs = ["var a: [int; 4]; fn f() { let x = a[true]; }"];
+        let ds = errors_of(&srcs);
+        let d = code(&ds, "E0220");
+        assert_eq!(d.message, "array index must be int, found bool");
+        assert_eq!(span_text(&srcs, d.primary), "true");
+
+        let srcs = ["var a: [int; 4]; fn f() { a[0] = true; }"];
+        let ds = errors_of(&srcs);
+        let d = code(&ds, "E0218");
+        assert_eq!(span_text(&srcs, d.primary), "true");
+
+        let srcs = ["var a: [bool; 4]; fn f() { a[0] += 1; }"];
+        let ds = errors_of(&srcs);
+        let d = code(&ds, "E0220");
+        assert_eq!(d.message, "compound assignment requires an int target");
+    }
+
+    #[test]
+    fn e0223_constant_index_bounds() {
+        let srcs = ["var a: [int; 4]; fn f() -> int { return a[-1]; }"];
+        let ds = errors_of(&srcs);
+        let d = code(&ds, "E0223");
+        assert_eq!(
+            d.message,
+            "index -1 is out of range for `a`, which has 4 elements"
+        );
+        assert_eq!(span_text(&srcs, d.primary), "-1");
+
+        let srcs = [
+            "const N: int = 4; var a: [int; N]; fn f() -> int { return a[N]; }",
+        ];
+        let ds = errors_of(&srcs);
+        let d = code(&ds, "E0223");
+        assert_eq!(
+            d.message,
+            "index 4 is out of range for `a`, which has 4 elements"
+        );
+        assert_eq!(span_text(&srcs, d.primary), "N");
+
+        let srcs = [
+            "const N: int = 4; var a: [int; N]; fn f() -> int { return a[N - 1]; }",
+        ];
+        assert!(analyze_src(&srcs).is_ok());
+        let srcs = ["var a: [int; 4]; fn f(i: int) -> int { return a[i]; }"];
+        assert!(analyze_src(&srcs).is_ok());
+        let srcs = ["var a: [int; 4]; fn f(i: int) -> int { return a[i + 1]; }"];
+        assert!(analyze_src(&srcs).is_ok());
+    }
+
+    #[test]
+    fn local_shadows_array() {
+        let srcs = ["var a: [int; 2]; fn f() { let a = 1; let x = a[0]; }"];
+        let ds = errors_of(&srcs);
+        let d = code(&ds, "E0225");
+        assert_eq!(d.message, "`a` is not an array");
+        assert_eq!(span_text(&srcs, d.primary), "a");
+
+        let srcs = ["var a: [int; 2]; fn f() -> int { let a = 1; return a; }"];
+        assert!(analyze_src(&srcs).is_ok());
+    }
+
+    #[test]
+    fn e0213_index_in_constant_context() {
+        let srcs = ["var a: [int; 2]; const X: int = a[0];"];
+        let ds = errors_of(&srcs);
+        code(&ds, "E0213");
+
+        let srcs = ["var a: [int; 2]; var b: [int; a[0]];"];
+        let ds = errors_of(&srcs);
+        code(&ds, "E0213");
+    }
+
+    #[test]
+    fn index_in_conditions() {
+        let srcs = [
+            "var a: [bool; 2]; fn f() { if a[0] { while a[1] { break; } } }",
+        ];
+        assert!(analyze_src(&srcs).is_ok());
     }
 
     #[test]

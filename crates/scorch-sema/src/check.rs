@@ -1,14 +1,15 @@
 use std::collections::HashMap;
 
 use scorch_syntax::ast::{
-    self, BinOp, Block, ConstDecl, Expr, ExprKind, FnDecl, Ident, Place, Stmt, TypeName, UnOp,
+    self, ArrayDecl, BinOp, Block, ConstDecl, Expr, ExprKind, FnDecl, Ident, Place, Stmt,
+    TypeName, UnOp,
 };
 use scorch_syntax::diag::Diagnostic;
 use scorch_syntax::span::Span;
 
 use crate::arith::{self, ArithOp};
 use crate::template::{self, Piece};
-use crate::{Binding, Callee, FuncId, FuncInfo, LocalId, Sema, Ty};
+use crate::{ArrayId, ArrayInfo, Binding, Callee, FuncId, FuncInfo, LocalId, Sema, Ty};
 
 fn ty_from(t: TypeName) -> Ty {
     match t {
@@ -125,6 +126,7 @@ struct ConstEntry<'a> {
 enum TopKind {
     Func,
     Const,
+    Array,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -153,6 +155,9 @@ struct Checker<'a> {
     fn_decls: Vec<&'a FnDecl>,
     consts: Vec<ConstEntry<'a>>,
     const_by_name: HashMap<String, usize>,
+    array_decls: Vec<&'a ArrayDecl>,
+    array_bad: Vec<bool>,
+    array_by_name: HashMap<String, ArrayId>,
     scopes: Vec<Vec<(String, Local)>>,
     next_local: u32,
     loop_depth: u32,
@@ -168,6 +173,9 @@ impl<'a> Checker<'a> {
             fn_decls: Vec::new(),
             consts: Vec::new(),
             const_by_name: HashMap::new(),
+            array_decls: Vec::new(),
+            array_bad: Vec::new(),
+            array_by_name: HashMap::new(),
             scopes: Vec::new(),
             next_local: 0,
             loop_depth: 0,
@@ -182,7 +190,8 @@ impl<'a> Checker<'a> {
     fn suggest_name(&self, name: &str) -> Option<String> {
         let locals = self.scopes.iter().flatten().map(|(n, _)| n.as_str());
         let consts = self.const_by_name.keys().map(|n| n.as_str());
-        did_you_mean(name, locals.chain(consts))
+        let arrays = self.array_by_name.keys().map(|n| n.as_str());
+        did_you_mean(name, locals.chain(consts).chain(arrays))
     }
 
     fn suggest_function(&self, name: &str) -> Option<String> {
@@ -226,6 +235,13 @@ impl<'a> Checker<'a> {
         ));
     }
 
+    fn err_array_needs_index(&mut self, name: &str, span: Span) {
+        self.diags.push(
+            Diagnostic::new("E0225", format!("array `{name}` needs an index"), span)
+                .with_help(format!("write `{name}[i]`")),
+        );
+    }
+
     fn check_score_literals(&mut self, holder: &ast::StrLit, obj: &ast::StrLit) {
         if !valid_score_holder(&holder.value) {
             self.err("E0216", "invalid score holder/objective", holder.span);
@@ -265,6 +281,8 @@ impl<'a> Checker<'a> {
                         );
                     }
                     bindings.push(Binding::Const(cval));
+                } else if self.array_by_name.contains_key(&name) {
+                    self.err_array_needs_index(&name, lit.span);
                 } else {
                     self.err_unknown_name(&name, lit.span);
                 }
@@ -419,6 +437,32 @@ impl<'a> Checker<'a> {
                             self.consts[idx].exposed = true;
                         }
                     }
+                    ast::Item::Array(a) => {
+                        if a.name.name == "min" || a.name.name == "max" {
+                            self.err_reserved(a.name.span, &a.name.name);
+                        } else if let Some(prev) = self.top.get(&a.name.name) {
+                            let prev_span = prev.span;
+                            let name = a.name.name.clone();
+                            self.err_duplicate(a.name.span, prev_span, &name);
+                        } else {
+                            let id = ArrayId(self.sema.arrays.len() as u32);
+                            self.top.insert(
+                                a.name.name.clone(),
+                                TopEntry {
+                                    kind: TopKind::Array,
+                                    span: a.name.span,
+                                },
+                            );
+                            self.array_by_name.insert(a.name.name.clone(), id);
+                            self.array_decls.push(a);
+                            self.array_bad.push(false);
+                            self.sema.arrays.push(ArrayInfo {
+                                name: a.name.name.clone(),
+                                elem: ty_from(a.elem),
+                                len: 1,
+                            });
+                        }
+                    }
                 }
             }
         }
@@ -429,6 +473,62 @@ impl<'a> Checker<'a> {
             if self.consts[idx].state == ConstState::Unvisited {
                 let _ = self.eval_const_entry(idx);
             }
+        }
+    }
+
+    fn eval_all_arrays(&mut self) {
+        let mut total: u64 = 0;
+        let mut limit_reported = false;
+        for idx in 0..self.array_decls.len() {
+            let decl = self.array_decls[idx];
+            let name = decl.name.name.clone();
+            let size = self.eval_const(&decl.size);
+            let mut len: u32 = 1;
+            let mut bad = false;
+            match size {
+                Some(cv) if cv.ty == Ty::Int => {
+                    if cv.val < 1 {
+                        self.diags.push(
+                            Diagnostic::new(
+                                "E0224",
+                                format!("array `{name}` must have at least 1 element"),
+                                decl.name.span,
+                            ),
+                        );
+                        bad = true;
+                    } else {
+                        len = cv.val as u32;
+                    }
+                }
+                Some(cv) => {
+                    self.err(
+                        "E0218",
+                        format!(
+                            "array `{name}` size must be int, found {}",
+                            ty_str(cv.ty)
+                        ),
+                        decl.size.span,
+                    );
+                    bad = true;
+                }
+                None => {
+                    bad = true;
+                }
+            }
+            if !bad {
+                total += u64::from(len);
+                if !limit_reported && total > 16384 {
+                    self.err(
+                        "E0224",
+                        format!("arrays hold {total} elements in total; the limit is 16384"),
+                        decl.name.span,
+                    );
+                    limit_reported = true;
+                    bad = true;
+                }
+            }
+            self.sema.arrays[idx].len = if bad { 1 } else { len };
+            self.array_bad[idx] = bad;
         }
     }
 
@@ -591,6 +691,14 @@ impl<'a> Checker<'a> {
                 );
                 None
             }
+            ExprKind::Index(_, _) => {
+                self.err(
+                    "E0213",
+                    "array access is not a constant expression",
+                    expr.span,
+                );
+                None
+            }
         };
         if let Some(cv) = out {
             self.sema.expr_types.insert(expr.id, cv.ty);
@@ -617,14 +725,16 @@ impl<'a> Checker<'a> {
                 None => None,
             }
         } else if let Some(top) = self.top.get(&name) {
-            if matches!(top.kind, TopKind::Func) {
-                self.err(
-                    "E0213",
-                    format!("`{name}` is not a constant expression"),
-                    ident.span,
-                );
-            } else {
-                self.err_unknown_name(&name, ident.span);
+            match top.kind {
+                TopKind::Func => {
+                    self.err(
+                        "E0213",
+                        format!("`{name}` is not a constant expression"),
+                        ident.span,
+                    );
+                }
+                TopKind::Const => self.err_unknown_name(&name, ident.span),
+                TopKind::Array => self.err_array_needs_index(&name, ident.span),
             }
             None
         } else {
@@ -829,6 +939,88 @@ impl<'a> Checker<'a> {
         None
     }
 
+    fn resolve_index_base(&mut self, ident: &Ident) -> Option<ArrayId> {
+        let name = ident.name.clone();
+        if self.lookup_local(&name).is_some() {
+            self.err("E0225", format!("`{name}` is not an array"), ident.span);
+            return None;
+        }
+        if let Some(&id) = self.array_by_name.get(&name) {
+            self.sema.array_uses.insert(ident.span, id);
+            return Some(id);
+        }
+        if self.const_by_name.contains_key(&name)
+            || self.sema.func_by_name.contains_key(&name)
+            || name == "min"
+            || name == "max"
+        {
+            self.err("E0225", format!("`{name}` is not an array"), ident.span);
+            return None;
+        }
+        self.err_unknown_name(&name, ident.span);
+        None
+    }
+
+    fn fold_index(&self, e: &Expr) -> Option<i32> {
+        match &e.kind {
+            ExprKind::Int(v) => (*v <= i32::MAX as u64).then_some(*v as i32),
+            ExprKind::Unary(UnOp::Neg, inner) => {
+                if matches!(&inner.kind, ExprKind::Int(2147483648)) {
+                    Some(i32::MIN)
+                } else {
+                    Some(self.fold_index(inner)?.wrapping_neg())
+                }
+            }
+            ExprKind::Binary(op, l, r) => {
+                let a = self.fold_index(l)?;
+                let b = self.fold_index(r)?;
+                let op = match op {
+                    BinOp::Add => ArithOp::Add,
+                    BinOp::Sub => ArithOp::Sub,
+                    BinOp::Mul => ArithOp::Mul,
+                    BinOp::Div => ArithOp::Div,
+                    BinOp::Rem => ArithOp::Rem,
+                    _ => return None,
+                };
+                Some(arith::apply(op, a, b))
+            }
+            ExprKind::Var(_) => match self.sema.uses.get(&e.id) {
+                Some(Binding::Const(v)) => Some(*v),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn check_index(&mut self, ident: &Ident, index: &'a Expr) -> Option<Ty> {
+        let base = self.resolve_index_base(ident);
+        let idx_ty = self.check_expr(index);
+        if idx_ty != Ty::Int {
+            self.err(
+                "E0220",
+                format!("array index must be int, found {}", ty_str(idx_ty)),
+                index.span,
+            );
+        }
+        let id = base?;
+        let (name, len, elem) = {
+            let info = &self.sema.arrays[id.0 as usize];
+            (info.name.clone(), info.len, info.elem)
+        };
+        if idx_ty == Ty::Int
+            && !self.array_bad[id.0 as usize]
+            && let Some(n) = self.fold_index(index)
+            && (n < 0 || n as u32 >= len)
+        {
+            self.err(
+                "E0223",
+                format!("index {n} is out of range for `{name}`, which has {len} elements"),
+                index.span,
+            );
+        }
+        Some(elem)
+    }
+
     fn expr_is_true(&self, expr: &Expr) -> bool {
         match &expr.kind {
             ExprKind::Bool(true) => true,
@@ -929,6 +1121,9 @@ impl<'a> Checker<'a> {
                                 ident.span,
                             );
                             target_info = Some((self.consts[cidx].ty, ident.span));
+                        } else if self.array_by_name.contains_key(&ident.name) {
+                            let name = ident.name.clone();
+                            self.err_array_needs_index(&name, ident.span);
                         } else {
                             self.err_unknown_name(&ident.name, ident.span);
                         }
@@ -936,6 +1131,11 @@ impl<'a> Checker<'a> {
                     Place::Score { holder, obj } => {
                         self.check_score_literals(holder, obj);
                         target_info = Some((Ty::Int, value.span));
+                    }
+                    Place::Index { name, index } => {
+                        if let Some(elem) = self.check_index(name, index) {
+                            target_info = Some((elem, name.span));
+                        }
                     }
                 }
                 let val_ty = self.check_expr(value);
@@ -1146,6 +1346,10 @@ impl<'a> Checker<'a> {
                     let cval = self.consts[idx].value;
                     self.sema.uses.insert(expr.id, Binding::Const(cval));
                     cty
+                } else if let Some(&aid) = self.array_by_name.get(&ident.name) {
+                    let name = ident.name.clone();
+                    self.err_array_needs_index(&name, ident.span);
+                    self.sema.arrays[aid.0 as usize].elem
                 } else {
                     self.err_unknown_name(&ident.name, ident.span);
                     Ty::Int
@@ -1212,6 +1416,7 @@ impl<'a> Checker<'a> {
                 self.check_template(lit);
                 Ty::Bool
             }
+            ExprKind::Index(ident, index) => self.check_index(ident, index).unwrap_or(Ty::Int),
         };
         self.sema.expr_types.insert(expr.id, ty);
         ty
@@ -1372,6 +1577,7 @@ pub(crate) fn run(files: &[ast::File]) -> Result<Sema, Vec<Diagnostic>> {
     let mut checker = Checker::new();
     checker.collect(files);
     checker.eval_all_consts();
+    checker.eval_all_arrays();
     checker.check_all_funcs();
 
     if checker.diags.is_empty() {
