@@ -69,8 +69,23 @@ pub enum InstKind {
     Call(FuncId, Vec<Value>),
     ScoreLoad { holder: String, obj: String },
     ScoreStore { holder: String, obj: String, value: Value },
-    RawCmd(String),
-    RawTest(String),
+    RawCmd(Vec<RawPart>),
+    RawTest(Vec<RawPart>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RawPart {
+    Lit(String),
+    Val(Value),
+}
+
+impl RawPart {
+    pub fn values(parts: &[RawPart]) -> impl Iterator<Item = Value> + '_ {
+        parts.iter().filter_map(|part| match part {
+            RawPart::Val(v) => Some(*v),
+            RawPart::Lit(_) => None,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

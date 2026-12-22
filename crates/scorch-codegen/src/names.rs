@@ -44,6 +44,10 @@ impl Names {
         format!("{}:__/f{}/e{}", self.ns, f.0, n)
     }
 
+    pub fn macro_fn(&self, f: FuncId, n: u32) -> String {
+        format!("{}:__/f{}/m{}", self.ns, f.0, n)
+    }
+
     pub fn value(&self, f: FuncId, v: Value) -> String {
         format!("$f{}.v{}", f.0, v.0)
     }
@@ -51,7 +55,7 @@ impl Names {
     pub fn param(&self, f: FuncId, i: usize) -> String {
         let func = &self.funcs[f.0 as usize];
         if func.export {
-            format!("${}.p{}", func.name, i)
+            format!("${}.arg{}", func.name, i)
         } else {
             format!("$f{}.p{}", f.0, i)
         }

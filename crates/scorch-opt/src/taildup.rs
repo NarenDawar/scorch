@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 
 use scorch_ir::cfg_utils::remove_unreachable;
-use scorch_ir::{Block, BlockCall, BlockId, Function, Inst, InstKind, Module, Terminator, Value};
+use scorch_ir::{
+    Block, BlockCall, BlockId, Function, Inst, InstKind, Module, RawPart, Terminator, Value,
+};
 
 use crate::{Pass, const_map};
 
@@ -134,9 +136,19 @@ fn map_kind(kind: &InstKind, map: &HashMap<Value, Value>) -> InstKind {
             obj: obj.clone(),
             value: map_value(map, *value),
         },
-        InstKind::RawCmd(cmd) => InstKind::RawCmd(cmd.clone()),
-        InstKind::RawTest(test) => InstKind::RawTest(test.clone()),
+        InstKind::RawCmd(parts) => InstKind::RawCmd(map_parts(parts, map)),
+        InstKind::RawTest(parts) => InstKind::RawTest(map_parts(parts, map)),
     }
+}
+
+fn map_parts(parts: &[RawPart], map: &HashMap<Value, Value>) -> Vec<RawPart> {
+    parts
+        .iter()
+        .map(|part| match part {
+            RawPart::Lit(s) => RawPart::Lit(s.clone()),
+            RawPart::Val(v) => RawPart::Val(map_value(map, *v)),
+        })
+        .collect()
 }
 
 fn map_term(term: &Terminator, map: &HashMap<Value, Value>) -> Terminator {

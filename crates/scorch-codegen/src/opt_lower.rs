@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use scorch_ir::callgraph::scc_ids;
 use scorch_ir::cfg_utils::reverse_postorder;
 use scorch_ir::ir::{BlockId, InstKind, Module};
 use scorch_sema::FuncId;
@@ -18,8 +19,19 @@ pub fn lower_module_opt(
     names: &Names,
     map: &SourceMap,
 ) -> (BTreeMap<String, Vec<String>>, BTreeSet<i32>) {
+    let scc = scc_ids(m);
+    lower_module_opt_with_scc(m, names, map, &scc)
+}
+
+pub(crate) fn lower_module_opt_with_scc(
+    m: &Module,
+    names: &Names,
+    map: &SourceMap,
+    scc: &[Option<usize>],
+) -> (BTreeMap<String, Vec<String>>, BTreeSet<i32>) {
     let mut out = BTreeMap::new();
     let mut consts = BTreeSet::new();
+    let mut macro_names = BTreeSet::new();
     let obj = names.objective();
     for fi in reachable_funcs(m) {
         let f = &m.funcs[fi];
@@ -33,19 +45,18 @@ pub fn lower_module_opt(
             panic!("{}: {err}", f.name);
         }
         let mut entry_lines = Vec::new();
-        if !f.export {
-            for (i, &v) in f.blocks[0].params.iter().enumerate() {
-                let Some(k) = alloc.reg_of.get(v.0 as usize).copied().flatten() else {
-                    continue;
-                };
-                let dest = names.reg(fid, k);
-                let src = names.param(fid, i);
-                entry_lines.push(format!(
-                    "scoreboard players operation {dest} {obj} = {src} {obj}"
-                ));
-            }
+        for (i, &v) in f.blocks[0].params.iter().enumerate() {
+            let Some(k) = alloc.reg_of.get(v.0 as usize).copied().flatten() else {
+                continue;
+            };
+            let dest = names.reg(fid, k);
+            let src = names.param(fid, i);
+            entry_lines.push(format!(
+                "scoreboard players operation {dest} {obj} = {src} {obj}"
+            ));
         }
         let mut selected = BTreeMap::new();
+        let mut macro_next = 0u32;
         let mut edge_next = 0u32;
         {
             let mut cx = Ctx {
@@ -55,10 +66,17 @@ pub fn lower_module_opt(
                 names,
                 obj: obj.clone(),
                 consts: &mut consts,
+                live: &live,
+                scc,
+                macros: &mut out,
+                macro_next: &mut macro_next,
             };
             for &b in &reverse_postorder(f) {
                 selected.insert(b, select_block(&mut cx, b, map));
             }
+        }
+        for n in 0..macro_next {
+            macro_names.insert(names.macro_fn(fid, n));
         }
         layout_function(
             f,
@@ -80,6 +98,7 @@ pub fn lower_module_opt(
     let objective = names.objective();
     let ns = objective.strip_prefix("__").unwrap_or(&objective);
     protected.insert(format!("{ns}:__/load"));
+    protected.extend(macro_names);
     peephole::optimize(&mut out, &protected);
     (out, consts)
 }
@@ -145,6 +164,37 @@ mod tests {
 
     fn lines_of(out: &BTreeMap<String, Vec<String>>) -> Vec<&String> {
         out.values().flatten().collect()
+    }
+
+    fn render(out: &BTreeMap<String, Vec<String>>) -> String {
+        let mut text = String::new();
+        for (key, lines) in out {
+            text.push_str(key);
+            text.push('\n');
+            for line in lines {
+                text.push_str("  ");
+                text.push_str(line);
+                text.push('\n');
+            }
+        }
+        text
+    }
+
+    #[test]
+    fn recursive_fib_o2_snapshot() {
+        let src = r#"
+fn fib(n: int) -> int {
+    if n <= 1 {
+        return n;
+    }
+    return fib(n - 1) + fib(n - 2);
+}
+export fn main() -> int {
+    return fib(10);
+}
+"#;
+        let (out, _) = lower(src);
+        insta::assert_snapshot!("recursive_fib_o2", render(&out));
     }
 
     #[test]
@@ -543,8 +593,10 @@ export fn f() {
     score("#t", "o") = i;
 }
 "##;
-        // The exit is long enough (> 6 commands) that the header is not
-        // duplicated by tail paste, so it keeps its own file.
+        // The exit is long enough (> 6 commands) that it is not pasted by
+        // tail paste, so the exit block keeps its own file. After rotation the
+        // loop header is a self-branching function and the entry also reaches
+        // the exit, so the exit cannot be inlined into either branch.
         let (module, map) = compile_o2(src);
         let names = Names::new("d", &module);
         let f = &module.funcs[0];
@@ -561,7 +613,7 @@ export fn f() {
         let (out, _) = lower_module_opt(&module, &names, &map);
         assert!(out.contains_key(&header_key), "{out:?}");
         assert!(
-            !out.contains_key(&names.block_fn(FuncId(0), else_target)),
+            out.contains_key(&names.block_fn(FuncId(0), else_target)),
             "{out:?}"
         );
     }
@@ -690,6 +742,48 @@ export fn f() {
             lines.iter().any(|l| l.contains("run return run function")),
             "{out:?}"
         );
+    }
+
+    #[test]
+    fn macro_constant_splice_o2() {
+        let src = r##"
+export fn f() {
+    let m = -2147483647 - 1;
+    run "scoreboard players set #c res {m}";
+}
+"##;
+        let (out, _) = lower(src);
+        let lines = lines_of(&out);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.as_str() == "scoreboard players set #c res -2147483648"),
+            "{out:?}"
+        );
+        assert!(!out.keys().any(|k| k.contains("/m")), "{out:?}");
+    }
+
+    #[test]
+    fn macro_call_o2() {
+        let src = r##"
+export fn f(a: int) {
+    run "say {a} {a}";
+}
+"##;
+        let (out, _) = lower(src);
+        let lines = lines_of(&out);
+        let stores = lines
+            .iter()
+            .filter(|l| l.starts_with("execute store result storage d:__ m.v"))
+            .count();
+        assert_eq!(stores, 1, "{out:?}");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.as_str() == "function d:__/f0/m0 with storage d:__ m"),
+            "{out:?}"
+        );
+        assert_eq!(out["d:__/f0/m0"], vec!["$say $(v0) $(v0)".to_string()]);
     }
 
     #[test]

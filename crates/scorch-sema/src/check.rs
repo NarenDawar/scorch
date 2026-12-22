@@ -7,7 +7,8 @@ use scorch_syntax::diag::Diagnostic;
 use scorch_syntax::span::Span;
 
 use crate::arith::{self, ArithOp};
-use crate::{Binding, Callee, FuncId, FuncInfo, LocalId, Sema, Ty, callgraph};
+use crate::template::{self, Piece};
+use crate::{Binding, Callee, FuncId, FuncInfo, LocalId, Sema, Ty};
 
 fn ty_from(t: TypeName) -> Ty {
     match t {
@@ -47,6 +48,45 @@ fn valid_score_objective(obj: &str) -> bool {
         && obj
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'+' | b'-'))
+}
+
+fn levenshtein(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut cur = vec![0usize; b.len() + 1];
+    for (i, ca) in a.iter().enumerate() {
+        cur[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            cur[j + 1] = (prev[j + 1] + 1).min(cur[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[b.len()]
+}
+
+fn did_you_mean<'b>(name: &str, candidates: impl Iterator<Item = &'b str>) -> Option<String> {
+    if name.chars().count() < 3 {
+        return None;
+    }
+    let mut best: Option<(usize, &str)> = None;
+    for cand in candidates {
+        let dist = levenshtein(name, cand);
+        if dist > 2 {
+            continue;
+        }
+        let replace = match best {
+            None => true,
+            Some((best_dist, best_name)) => {
+                dist < best_dist || (dist == best_dist && cand < best_name)
+            }
+        };
+        if replace {
+            best = Some((dist, cand));
+        }
+    }
+    best.map(|(_, cand)| format!("did you mean `{cand}`?"))
 }
 
 fn block_has_break(block: &Block) -> bool {
@@ -117,8 +157,6 @@ struct Checker<'a> {
     next_local: u32,
     loop_depth: u32,
     cur_ret: Ty,
-    cur_func: usize,
-    edges: Vec<Vec<usize>>,
 }
 
 impl<'a> Checker<'a> {
@@ -134,39 +172,58 @@ impl<'a> Checker<'a> {
             next_local: 0,
             loop_depth: 0,
             cur_ret: Ty::Unit,
-            cur_func: 0,
-            edges: Vec::new(),
         }
     }
 
     fn err(&mut self, code: &'static str, message: impl Into<String>, primary: Span) {
-        self.diags.push(Diagnostic {
-            code,
-            message: message.into(),
-            primary,
-            labels: Vec::new(),
-        });
+        self.diags.push(Diagnostic::new(code, message, primary));
+    }
+
+    fn suggest_name(&self, name: &str) -> Option<String> {
+        let locals = self.scopes.iter().flatten().map(|(n, _)| n.as_str());
+        let consts = self.const_by_name.keys().map(|n| n.as_str());
+        did_you_mean(name, locals.chain(consts))
+    }
+
+    fn suggest_function(&self, name: &str) -> Option<String> {
+        let funcs = self.sema.func_by_name.keys().map(|n| n.as_str());
+        did_you_mean(name, funcs.chain(["min", "max"]))
+    }
+
+    fn err_unknown_name(&mut self, name: &str, span: Span) {
+        let mut diag = Diagnostic::new("E0201", format!("unknown name `{name}`"), span);
+        if let Some(help) = self.suggest_name(name) {
+            diag = diag.with_help(help);
+        }
+        self.diags.push(diag);
+    }
+
+    fn err_unknown_function(&mut self, name: &str, span: Span) {
+        let mut diag = Diagnostic::new("E0221", format!("unknown function `{name}`"), span);
+        if let Some(help) = self.suggest_function(name) {
+            diag = diag.with_help(help);
+        }
+        self.diags.push(diag);
     }
 
     fn err_duplicate(&mut self, new_span: Span, prev_span: Span, name: &str) {
-        self.diags.push(Diagnostic {
-            code: "E0202",
-            message: format!("duplicate top-level name `{name}`"),
-            primary: new_span,
-            labels: vec![
-                (prev_span, format!("`{name}` first defined here")),
-                (new_span, format!("`{name}` defined again here")),
-            ],
-        });
+        self.diags.push(
+            Diagnostic::new(
+                "E0202",
+                format!("duplicate top-level name `{name}`"),
+                new_span,
+            )
+            .with_label(prev_span, format!("`{name}` first defined here"))
+            .with_label(new_span, format!("`{name}` defined again here")),
+        );
     }
 
     fn err_reserved(&mut self, span: Span, name: &str) {
-        self.diags.push(Diagnostic {
-            code: "E0202",
-            message: format!("`{name}` is a builtin name and cannot be declared"),
-            primary: span,
-            labels: Vec::new(),
-        });
+        self.diags.push(Diagnostic::new(
+            "E0202",
+            format!("`{name}` is a builtin name and cannot be declared"),
+            span,
+        ));
     }
 
     fn check_score_literals(&mut self, holder: &ast::StrLit, obj: &ast::StrLit) {
@@ -176,6 +233,44 @@ impl<'a> Checker<'a> {
         if !valid_score_objective(&obj.value) {
             self.err("E0216", "invalid score holder/objective", obj.span);
         }
+    }
+
+    fn check_template(&mut self, lit: &ast::StrLit) {
+        let mut bindings = Vec::new();
+        for piece in template::split(&lit.value) {
+            if let Piece::Name(name) = piece {
+                if let Some(local) = self.lookup_local(&name) {
+                    if local.ty != Ty::Int {
+                        self.diags.push(
+                            Diagnostic::new(
+                                "E0217",
+                                format!("interpolated name `{name}` is not an int"),
+                                lit.span,
+                            )
+                            .with_help("only int values can be interpolated"),
+                        );
+                    }
+                    bindings.push(Binding::Local(local.id));
+                } else if let Some(&idx) = self.const_by_name.get(&name) {
+                    let cty = self.consts[idx].ty;
+                    let cval = self.consts[idx].value;
+                    if cty != Ty::Int {
+                        self.diags.push(
+                            Diagnostic::new(
+                                "E0217",
+                                format!("interpolated name `{name}` is not an int"),
+                                lit.span,
+                            )
+                            .with_help("only int values can be interpolated"),
+                        );
+                    }
+                    bindings.push(Binding::Const(cval));
+                } else {
+                    self.err_unknown_name(&name, lit.span);
+                }
+            }
+        }
+        self.sema.template_uses.insert(lit.span, bindings);
     }
 
     fn collect(&mut self, files: &'a [ast::File]) {
@@ -217,14 +312,19 @@ impl<'a> Checker<'a> {
                                 f.name.span,
                             );
                         }
-                        if (f.export || tick || load) && !f.params.is_empty() {
-                            self.err(
-                                "E0209",
-                                format!(
-                                    "exported/tick/load function `{}` cannot take parameters",
-                                    f.name.name
+                        if (tick || load) && !f.params.is_empty() {
+                            self.diags.push(
+                                Diagnostic::new(
+                                    "E0209",
+                                    format!(
+                                        "tick/load function `{}` cannot take parameters",
+                                        f.name.name
+                                    ),
+                                    f.name.span,
+                                )
+                                .with_note(
+                                    "tick/load functions are called by the game with no arguments",
                                 ),
-                                f.name.span,
                             );
                         }
                         if (tick || load) && f.ret.is_some() {
@@ -258,21 +358,21 @@ impl<'a> Checker<'a> {
                         let mut seen_params: HashMap<String, Span> = HashMap::new();
                         for (pi, (ident, tyname)) in f.params.iter().enumerate() {
                             if let Some(prev_span) = seen_params.get(&ident.name).copied() {
-                                self.diags.push(Diagnostic {
-                                    code: "E0202",
-                                    message: format!("duplicate parameter `{}`", ident.name),
-                                    primary: ident.span,
-                                    labels: vec![
-                                        (
-                                            prev_span,
-                                            format!("`{}` first defined here", ident.name),
-                                        ),
-                                        (
-                                            ident.span,
-                                            format!("`{}` defined again here", ident.name),
-                                        ),
-                                    ],
-                                });
+                                self.diags.push(
+                                    Diagnostic::new(
+                                        "E0202",
+                                        format!("duplicate parameter `{}`", ident.name),
+                                        ident.span,
+                                    )
+                                    .with_label(
+                                        prev_span,
+                                        format!("`{}` first defined here", ident.name),
+                                    )
+                                    .with_label(
+                                        ident.span,
+                                        format!("`{}` defined again here", ident.name),
+                                    ),
+                                );
                             } else {
                                 seen_params.insert(ident.name.clone(), ident.span);
                             }
@@ -360,7 +460,7 @@ impl<'a> Checker<'a> {
             }
             Some(cv) => {
                 self.err(
-                    "E0203",
+                    "E0218",
                     format!(
                         "constant `{name}` declared as {} but value has type {}",
                         ty_str(declared),
@@ -426,7 +526,7 @@ impl<'a> Checker<'a> {
                         let inner = self.eval_const(operand)?;
                         if inner.ty != Ty::Int {
                             self.err(
-                                "E0203",
+                                "E0220",
                                 format!(
                                     "unary `-` requires int, found {}",
                                     ty_str(inner.ty)
@@ -446,7 +546,7 @@ impl<'a> Checker<'a> {
                     let inner = self.eval_const(operand)?;
                     if inner.ty != Ty::Bool {
                         self.err(
-                            "E0203",
+                            "E0220",
                             format!("unary `!` requires bool, found {}", ty_str(inner.ty)),
                             operand.span,
                         );
@@ -524,11 +624,11 @@ impl<'a> Checker<'a> {
                     ident.span,
                 );
             } else {
-                self.err("E0201", format!("unknown name `{name}`"), ident.span);
+                self.err_unknown_name(&name, ident.span);
             }
             None
         } else {
-            self.err("E0201", format!("unknown name `{name}`"), ident.span);
+            self.err_unknown_name(&name, ident.span);
             None
         }
     }
@@ -546,7 +646,7 @@ impl<'a> Checker<'a> {
                 let mut ok = true;
                 if lv.ty != Ty::Int {
                     self.err(
-                        "E0203",
+                        "E0220",
                         format!("arithmetic requires int operands, found {}", ty_str(lv.ty)),
                         l_span,
                     );
@@ -554,7 +654,7 @@ impl<'a> Checker<'a> {
                 }
                 if rv.ty != Ty::Int {
                     self.err(
-                        "E0203",
+                        "E0220",
                         format!("arithmetic requires int operands, found {}", ty_str(rv.ty)),
                         r_span,
                     );
@@ -580,7 +680,7 @@ impl<'a> Checker<'a> {
                 let mut ok = true;
                 if lv.ty != Ty::Int {
                     self.err(
-                        "E0203",
+                        "E0220",
                         format!("comparison requires int operands, found {}", ty_str(lv.ty)),
                         l_span,
                     );
@@ -588,7 +688,7 @@ impl<'a> Checker<'a> {
                 }
                 if rv.ty != Ty::Int {
                     self.err(
-                        "E0203",
+                        "E0220",
                         format!("comparison requires int operands, found {}", ty_str(rv.ty)),
                         r_span,
                     );
@@ -612,7 +712,7 @@ impl<'a> Checker<'a> {
             BinOp::Eq | BinOp::Ne => {
                 if lv.ty != rv.ty || lv.ty == Ty::Unit {
                     self.err(
-                        "E0203",
+                        "E0220",
                         format!(
                             "cannot compare {} with {}",
                             ty_str(lv.ty),
@@ -636,7 +736,7 @@ impl<'a> Checker<'a> {
                 let mut ok = true;
                 if lv.ty != Ty::Bool {
                     self.err(
-                        "E0203",
+                        "E0220",
                         format!("logical operator requires bool, found {}", ty_str(lv.ty)),
                         l_span,
                     );
@@ -644,7 +744,7 @@ impl<'a> Checker<'a> {
                 }
                 if rv.ty != Ty::Bool {
                     self.err(
-                        "E0203",
+                        "E0220",
                         format!("logical operator requires bool, found {}", ty_str(rv.ty)),
                         r_span,
                     );
@@ -667,7 +767,6 @@ impl<'a> Checker<'a> {
     }
 
     fn check_all_funcs(&mut self) {
-        self.edges = vec![Vec::new(); self.fn_decls.len()];
         for fid in 0..self.fn_decls.len() {
             self.check_fn(fid);
         }
@@ -677,7 +776,6 @@ impl<'a> Checker<'a> {
         let f: &'a FnDecl = self.fn_decls[fid];
         let params_info = self.sema.funcs[fid].params.clone();
         let ret = self.sema.funcs[fid].ret;
-        self.cur_func = fid;
         self.cur_ret = ret;
         self.loop_depth = 0;
         self.next_local = params_info.len() as u32;
@@ -770,7 +868,7 @@ impl<'a> Checker<'a> {
                             );
                         } else if init_ty != declared {
                             self.err(
-                                "E0203",
+                                "E0218",
                                 format!(
                                     "let binding `{}` declared as {} but initializer has type {}",
                                     name.name,
@@ -832,11 +930,7 @@ impl<'a> Checker<'a> {
                             );
                             target_info = Some((self.consts[cidx].ty, ident.span));
                         } else {
-                            self.err(
-                                "E0201",
-                                format!("unknown name `{}`", ident.name),
-                                ident.span,
-                            );
+                            self.err_unknown_name(&ident.name, ident.span);
                         }
                     }
                     Place::Score { holder, obj } => {
@@ -849,14 +943,14 @@ impl<'a> Checker<'a> {
                     if compound {
                         if tt != Ty::Int {
                             self.err(
-                                "E0203",
+                                "E0220",
                                 "compound assignment requires an int target",
                                 tspan,
                             );
                         }
                         if val_ty != Ty::Int {
                             self.err(
-                                "E0203",
+                                "E0220",
                                 format!(
                                     "compound assignment requires an int value, found {}",
                                     ty_str(val_ty)
@@ -866,7 +960,7 @@ impl<'a> Checker<'a> {
                         }
                     } else if val_ty != tt {
                         self.err(
-                            "E0203",
+                            "E0218",
                             format!(
                                 "cannot assign {} to {}",
                                 ty_str(val_ty),
@@ -877,7 +971,7 @@ impl<'a> Checker<'a> {
                     }
                 } else if compound && val_ty != Ty::Int {
                     self.err(
-                        "E0203",
+                        "E0220",
                         format!(
                             "compound assignment requires an int value, found {}",
                             ty_str(val_ty)
@@ -897,7 +991,7 @@ impl<'a> Checker<'a> {
                 let cond_ty = self.check_expr(cond);
                 if cond_ty != Ty::Bool {
                     self.err(
-                        "E0203",
+                        "E0219",
                         format!("if condition must be bool, found {}", ty_str(cond_ty)),
                         cond.span,
                     );
@@ -915,7 +1009,7 @@ impl<'a> Checker<'a> {
                 let cond_ty = self.check_expr(cond);
                 if cond_ty != Ty::Bool {
                     self.err(
-                        "E0203",
+                        "E0219",
                         format!("while condition must be bool, found {}", ty_str(cond_ty)),
                         cond.span,
                     );
@@ -935,7 +1029,7 @@ impl<'a> Checker<'a> {
                 let from_ty = self.check_expr(from);
                 if from_ty != Ty::Int {
                     self.err(
-                        "E0203",
+                        "E0220",
                         format!("for lower bound must be int, found {}", ty_str(from_ty)),
                         from.span,
                     );
@@ -943,7 +1037,7 @@ impl<'a> Checker<'a> {
                 let to_ty = self.check_expr(to);
                 if to_ty != Ty::Int {
                     self.err(
-                        "E0203",
+                        "E0220",
                         format!("for upper bound must be int, found {}", ty_str(to_ty)),
                         to.span,
                     );
@@ -983,13 +1077,13 @@ impl<'a> Checker<'a> {
                         let ty = self.check_expr(e);
                         if self.cur_ret == Ty::Unit {
                             self.err(
-                                "E0203",
+                                "E0218",
                                 "cannot return a value from a unit function",
                                 e.span,
                             );
                         } else if ty != self.cur_ret {
                             self.err(
-                                "E0203",
+                                "E0218",
                                 format!(
                                     "return type mismatch: expected {}, found {}",
                                     ty_str(self.cur_ret),
@@ -1002,7 +1096,7 @@ impl<'a> Checker<'a> {
                     None => {
                         if self.cur_ret != Ty::Unit {
                             self.err(
-                                "E0203",
+                                "E0218",
                                 format!(
                                     "return requires a value of type {}",
                                     ty_str(self.cur_ret)
@@ -1016,8 +1110,12 @@ impl<'a> Checker<'a> {
             }
             Stmt::Run { lit, .. } => {
                 if lit.value.contains('\n') || lit.value.contains('\r') {
-                    self.err("E0214", "newline in run string", lit.span);
+                    self.diags.push(
+                        Diagnostic::new("E0214", "newline in run string", lit.span)
+                            .with_help("split the command into several `run` statements"),
+                    );
                 }
+                self.check_template(lit);
                 false
             }
             Stmt::Block { block, .. } => self.check_block(block),
@@ -1049,7 +1147,7 @@ impl<'a> Checker<'a> {
                     self.sema.uses.insert(expr.id, Binding::Const(cval));
                     cty
                 } else {
-                    self.err("E0201", format!("unknown name `{}`", ident.name), ident.span);
+                    self.err_unknown_name(&ident.name, ident.span);
                     Ty::Int
                 }
             }
@@ -1071,7 +1169,7 @@ impl<'a> Checker<'a> {
                         let t = self.check_expr(operand);
                         if t != Ty::Int {
                             self.err(
-                                "E0203",
+                                "E0220",
                                 format!("unary `-` requires int, found {}", ty_str(t)),
                                 operand.span,
                             );
@@ -1083,7 +1181,7 @@ impl<'a> Checker<'a> {
                     let t = self.check_expr(operand);
                     if t != Ty::Bool {
                         self.err(
-                            "E0203",
+                            "E0220",
                             format!("unary `!` requires bool, found {}", ty_str(t)),
                             operand.span,
                         );
@@ -1103,11 +1201,15 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Test(lit) => {
                 if lit.value.contains('\n') || lit.value.contains('\r') {
-                    self.err("E0214", "newline in test string", lit.span);
+                    self.diags.push(
+                        Diagnostic::new("E0214", "newline in test string", lit.span)
+                            .with_help("split the command into several `run` statements"),
+                    );
                 }
                 if lit.value.trim().is_empty() {
-                    self.err("E0216", "empty test condition", lit.span);
+                    self.err("E0222", "empty test condition", lit.span);
                 }
+                self.check_template(lit);
                 Ty::Bool
             }
         };
@@ -1127,14 +1229,14 @@ impl<'a> Checker<'a> {
             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
                 if lt != Ty::Int {
                     self.err(
-                        "E0203",
+                        "E0220",
                         format!("arithmetic requires int operands, found {}", ty_str(lt)),
                         l_span,
                     );
                 }
                 if rt != Ty::Int {
                     self.err(
-                        "E0203",
+                        "E0220",
                         format!("arithmetic requires int operands, found {}", ty_str(rt)),
                         r_span,
                     );
@@ -1144,14 +1246,14 @@ impl<'a> Checker<'a> {
             BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                 if lt != Ty::Int {
                     self.err(
-                        "E0203",
+                        "E0220",
                         format!("comparison requires int operands, found {}", ty_str(lt)),
                         l_span,
                     );
                 }
                 if rt != Ty::Int {
                     self.err(
-                        "E0203",
+                        "E0220",
                         format!("comparison requires int operands, found {}", ty_str(rt)),
                         r_span,
                     );
@@ -1161,7 +1263,7 @@ impl<'a> Checker<'a> {
             BinOp::Eq | BinOp::Ne => {
                 if lt != rt || lt == Ty::Unit {
                     self.err(
-                        "E0203",
+                        "E0220",
                         format!("cannot compare {} with {}", ty_str(lt), ty_str(rt)),
                         r_span,
                     );
@@ -1171,14 +1273,14 @@ impl<'a> Checker<'a> {
             BinOp::And | BinOp::Or => {
                 if lt != Ty::Bool {
                     self.err(
-                        "E0203",
+                        "E0220",
                         format!("logical operator requires bool, found {}", ty_str(lt)),
                         l_span,
                     );
                 }
                 if rt != Ty::Bool {
                     self.err(
-                        "E0203",
+                        "E0220",
                         format!("logical operator requires bool, found {}", ty_str(rt)),
                         r_span,
                     );
@@ -1207,7 +1309,7 @@ impl<'a> Checker<'a> {
                 let t = self.check_expr(arg);
                 if t != Ty::Int {
                     self.err(
-                        "E0203",
+                        "E0218",
                         format!(
                             "`{}` argument must be int, found {}",
                             ident.name,
@@ -1226,7 +1328,6 @@ impl<'a> Checker<'a> {
             let ret = info.ret;
             let params: Vec<Ty> = info.params.iter().map(|(_, t)| *t).collect();
             self.sema.callees.insert(expr.id, Callee::Func(fid));
-            self.edges[self.cur_func].push(fid.0 as usize);
             if args.len() != arity {
                 self.err(
                     "E0207",
@@ -1245,7 +1346,7 @@ impl<'a> Checker<'a> {
                     && t != expected
                 {
                     self.err(
-                        "E0203",
+                        "E0218",
                         format!(
                             "argument {} has type {}, expected {}",
                             i + 1,
@@ -1259,11 +1360,7 @@ impl<'a> Checker<'a> {
             return ret;
         }
 
-        self.err(
-            "E0201",
-            format!("unknown function `{}`", ident.name),
-            ident.span,
-        );
+        self.err_unknown_function(&ident.name, ident.span);
         for arg in args {
             let _ = self.check_expr(arg);
         }
@@ -1276,26 +1373,6 @@ pub(crate) fn run(files: &[ast::File]) -> Result<Sema, Vec<Diagnostic>> {
     checker.collect(files);
     checker.eval_all_consts();
     checker.check_all_funcs();
-
-    for scc in callgraph::cyclic_sccs(&checker.edges) {
-        let first = scc[0];
-        let primary = checker.fn_decls[first].name.span;
-        let names: Vec<String> = scc
-            .iter()
-            .map(|&i| checker.fn_decls[i].name.name.clone())
-            .collect();
-        let message = if names.len() == 1 {
-            format!("recursion cycle: {}", names[0])
-        } else {
-            format!("recursion cycle: {}", names.join(", "))
-        };
-        checker.diags.push(Diagnostic {
-            code: "E0211",
-            message,
-            primary,
-            labels: Vec::new(),
-        });
-    }
 
     if checker.diags.is_empty() {
         Ok(checker.sema)

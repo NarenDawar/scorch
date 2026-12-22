@@ -106,8 +106,31 @@ fn diagnostics_rendered() {
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("E0203"), "{stderr}");
+    assert!(stderr.contains("E0218"), "{stderr}");
     assert!(stderr.contains("main.sco"), "{stderr}");
+}
+
+#[test]
+fn diagnostic_help_rendered() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("src");
+    write_src(
+        &src,
+        "main.sco",
+        "fn f() -> int { let total = 1; return totl; }\n",
+    );
+    let output = scorch()
+        .arg("build")
+        .arg(&src)
+        .arg("-o")
+        .arg(tmp.path().join("pack"))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("E0201"), "{stderr}");
+    assert!(stderr.contains("did you mean `total`?"), "{stderr}");
+    assert!(stderr.contains("Help:"), "{stderr}");
 }
 
 #[test]
@@ -320,7 +343,7 @@ fn bench_all_outputs_match() {
         .join("..")
         .join("bench");
     let rows = scorch_cli::bench::run_bench(&dir).expect("benchmarks pass");
-    assert_eq!(rows.len(), 7, "expected 7 benchmarks");
+    assert_eq!(rows.len(), 9, "expected 9 benchmarks");
     for row in &rows {
         assert!(
             row.o2 < row.o0,

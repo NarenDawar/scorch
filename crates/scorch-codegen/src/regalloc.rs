@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use scorch_ir::ir::{BinOp, BlockId, Function, InstKind, Terminator, Value};
+use scorch_ir::ir::{BinOp, BlockId, Function, InstKind, RawPart, Terminator, Value};
 
 use crate::liveness::{
     block_calls, inst_uses, reverse_postorder, term_uses, Liveness,
@@ -27,6 +27,13 @@ pub fn fuses_into_branch(f: &Function, b: BlockId, inst_index: usize) -> bool {
         inst.kind,
         InstKind::Cmp(..) | InstKind::Not(_) | InstKind::RawTest(_)
     ) {
+        return false;
+    }
+    if let InstKind::RawTest(parts) = &inst.kind
+        && parts
+            .iter()
+            .any(|part| matches!(part, RawPart::Val(v) if !is_iconst(f, *v)))
+    {
         return false;
     }
     let Some(r) = inst.result else {
@@ -92,10 +99,9 @@ pub fn is_immediate_only(f: &Function, v: Value) -> bool {
                 InstKind::Call(_, args) => !args.contains(&v),
                 // isel stores a constant with `scoreboard players set`.
                 InstKind::ScoreStore { .. } => true,
-                InstKind::Iconst(_)
-                | InstKind::ScoreLoad { .. }
-                | InstKind::RawCmd(_)
-                | InstKind::RawTest(_) => true,
+                // Constants interpolated into raw text are spliced as text.
+                InstKind::RawCmd(_) | InstKind::RawTest(_) => true,
+                InstKind::Iconst(_) | InstKind::ScoreLoad { .. } => true,
             };
             if !ok {
                 return false;
@@ -932,6 +938,19 @@ fn fib(n: int) -> int {
         assert!(is_immediate_only(&f, iconst(&f, 3)));
         let f = first(r##"fn f() -> int { let c = 3; score("#a", "o") = c; return c; }"##);
         assert!(!is_immediate_only(&f, iconst(&f, 3)));
+        let f = first(r##"fn f(x: int) -> int { let c = 7; run "say {c}"; return x; }"##);
+        assert!(is_immediate_only(&f, iconst(&f, 7)));
+        let f = first(
+            r##"fn f(x: int) -> int { let c = 7; if test("score #k o matches {c}") { return 1; } return x; }"##,
+        );
+        assert!(is_immediate_only(&f, iconst(&f, 7)));
+        let f = first(r##"fn f(a: int) { run "say {a}"; }"##);
+        let live = Liveness::compute(&f);
+        let alloc = allocate(&f, &live);
+        assert!(
+            alloc.reg_of[f.blocks[0].params[0].0 as usize].is_some(),
+            "non-constant interpolated value needs a register"
+        );
     }
 
     #[test]
@@ -943,6 +962,16 @@ fn fib(n: int) -> int {
         let (b, i) = find_inst(&f, |k| matches!(k, InstKind::Not(_)));
         assert!(fuses_into_branch(&f, b, i));
         let f = first(r#"fn f() -> int { if test("entity @s") { return 1; } return 0; }"#);
+        let (b, i) = find_inst(&f, |k| matches!(k, InstKind::RawTest(_)));
+        assert!(fuses_into_branch(&f, b, i));
+        let f = first(
+            r#"fn f(n: int) -> int { if test("score #k o matches {n}") { return 1; } return 0; }"#,
+        );
+        let (b, i) = find_inst(&f, |k| matches!(k, InstKind::RawTest(_)));
+        assert!(!fuses_into_branch(&f, b, i));
+        let f = first(
+            r#"const C: int = 3; fn f() -> int { if test("score #k o matches {C}") { return 1; } return 0; }"#,
+        );
         let (b, i) = find_inst(&f, |k| matches!(k, InstKind::RawTest(_)));
         assert!(fuses_into_branch(&f, b, i));
         let f = first("fn f(a: int, b: int) -> bool { return a < b; }");

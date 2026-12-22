@@ -1,6 +1,7 @@
 pub mod cmd;
 pub mod cost;
 pub mod machine;
+pub mod nbt;
 pub mod pack;
 pub mod parse;
 
@@ -12,6 +13,8 @@ pub enum SimError {
     UnknownFunction(String),
     UnstubbedCondition(String),
     MissingObjective(String),
+    Storage(String),
+    Macro(String),
     Parse {
         file: PathBuf,
         line: usize,

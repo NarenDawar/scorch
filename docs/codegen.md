@@ -14,13 +14,22 @@ edge functions for branch arguments.
 | Exported entry block | `<ns>:<name>` | Hand-written commands and `#[tick]`/`#[load]` tags call exported functions by a stable, documented name. |
 | Any other block | `<ns>:__/f<id>/b<id>` | Private names are not part of the public surface; the `__/` directory separates generated blocks from user-visible names. `f<id>` keeps names unique across functions and `b<id>` across blocks. |
 | Edge function | `<ns>:__/f<id>/e<n>` | Branch arguments need a function to run the copy and then jump; numbering per function in emission order keeps names deterministic. |
+| Macro function | `<ns>:__/f<id>/m<n>` | Interpolated `run`/`test` strings call one generated macro per function, numbered in emission order. |
 | Value holder | `$f<id>.v<n>` | Every SSA value is a distinct fake player, so values never clobber each other. Values are always function-local, even in exported functions. |
-| Parameter holder | `$f<id>.p<i>` or `$<name>.p<i>` (exported) | Entry arguments arrive in fixed holders callable from commands; private holders carry the function id, exported ones use the documented function name. |
+| Parameter holder | `$f<id>.p<i>` or `$<name>.arg<i>` (exported) | Entry arguments arrive in fixed holders callable from commands; private holders carry the function id, exported ones use the documented function name. |
 | Return holder | `$f<id>.ret` or `$<name>.ret` (exported) | A call reads the result from a fixed holder; exported functions expose `$<name>.ret` to hand-written commands. |
 | Copy temporary | `$f<id>.t<k>` | Breaks cycles in parallel copies without touching source values already overwritten. `k` restarts at 0 for each copy sequence. |
 
 All holder names start with `$` so they read as fake-player compiler slots and
 do not collide with real player names.
+
+## Calling exported functions
+
+With `O = __<ns>`, hand-written commands call an exported function in three
+steps: set each argument in `$<name>.arg<i> O` (for example with
+`scoreboard players set`), run `function <ns>:<name>`, and read the result from
+`$<name>.ret O`. The call may overwrite the argument holders, so set them again
+before the next call.
 
 ## Lowering
 
@@ -37,8 +46,10 @@ even when its line list is empty. Edge functions are inserted as their own keys.
 - **`Cmp`:** `execute store success score $v O if score $a O <op> $b O`; `Ne`
   uses `unless score $a O = $b O`. `store success` yields 0/1.
 - **`Not`:** `execute store success score $v O if score $a O matches 0`.
-- **`RawTest s`:** `execute store success score $v O if <s>`.
-- **`RawCmd s`:** emitted verbatim.
+- **`RawTest s`:** `execute store success score $v O if <s>`; with run-time
+  interpolated values, the macro form in "Macros".
+- **`RawCmd s`:** emitted verbatim; with run-time interpolated values, the
+  macro form in "Macros".
 - **`ScoreLoad`:** `operation $v O = <holder> <obj>`.
 - **`ScoreStore`:** `operation <holder> <obj> = $val O`.
 - **`Call f(args)`:** copies each argument into `f`'s param holder, emits
@@ -64,6 +75,89 @@ earlier copy, each such conflicting source is first copied into a temporary
 temporary. This makes cycles such as swapping two loop variables work without
 extra liveness analysis.
 
+## Recursion
+
+`scorch_ir::callgraph::scc_ids` is computed once per module. A
+`Call(callee, args)` is recursive when caller and callee share a cyclic SCC
+(`is_recursive_call`). Non-recursive calls emit the same lines as before.
+
+A recursive call saves its live values because the callee reuses the same
+function-local holders. The save set at block `b`, instruction `i` is
+`Liveness::live_after(b, i)` minus the call's own result. `-O0` maps each value
+to `names.value(f, v)`; `-O1`/`-O2` maps each value to its allocator register
+and skips values without a register (immediates and branch-fused values). The
+holder texts are deduplicated and sorted lexicographically, so the stack keys
+are `h0`, `h1`, ... in that save order.
+
+With `O = __<ns>`, `S = <ns>:__`, and `k` saved holders, a recursive call emits:
+
+- when `k > 0`:
+  `data modify storage S s append value {}`, then for each holder `h_j`:
+  `execute store result storage S s[-1].h<j> int 1 run scoreboard players get <holder_j> O`
+- the argument copies into the callee's parameter holders, as a parallel copy
+  (`emit_parallel_copy`, so a source holder written by another copy is read first)
+- `function <callee entry block>`
+- the result copy from the callee's return holder when the call result is used
+- when `k > 0`: for each holder `h_j`:
+  `execute store result score <holder_j> O run data get storage S s[-1].h<j>`,
+  then `data remove storage S s[-1]`
+
+Storage stack commands are barriers for peephole rewrites: no rewrite moves
+scoreboard lines across them except the frame-reuse rule, which removes a
+`data remove storage S s[-1]` and a later `data modify storage S s append value
+{}` pair when no command between them touches `storage S s` or contains
+`return`. Calls in between push and pop in balanced pairs, so the old frame at
+`s[-1]` can be reused: later stores overwrite its keys before later loads read
+them. A branch whose `run return run function X` target has a single command
+`C` (not starting with `$` or `function`) is rewritten to
+`<prefix> run return run C`, saving the `function` call into `X`.
+
+By Q17 the save/restore pair costs `4k + 2` commands (push `1 + 2k`, restore
+`2k + pop 1`). When a module has at least one recursive call, `__/load` ends
+with `data modify storage S s set value []` after the objective and
+constant-holder lines, initializing the stack.
+
+## Macros
+
+A `run` or `test` string is a list of literal and value parts. A value whose
+defining instruction in the same function is `Iconst(n)` is spliced as the
+decimal text of `n`. If no value remains, the string lowers exactly like a
+plain literal: `RawCmd` is emitted verbatim and `RawTest` uses the existing
+condition forms, including fusion into branches at `-O1`/`-O2`. A `const`
+always lowers to an `Iconst`, so `const W: int = 7; run "say {W}";` emits
+`say 7` and no macro file.
+
+Otherwise the distinct remaining values are `v0, v1, ...` in first-use order,
+with `h_k` the holder codegen uses for `v_k` (`$f<id>.v<id>` at `-O0`, the
+value's register at `-O1`/`-O2`), `S = <ns>:__`, `O = __<ns>`, and macro
+function `<ns>:__/f<F>/m<n>` (`n` numbered per function from 0 in emission
+order):
+
+- for each `k`:
+  `execute store result storage S m.v<k> int 1 run scoreboard players get h_k O`
+- `RawCmd`: `function <ns>:__/f<F>/m<n> with storage S m`
+- `RawTest` with result holder `d`:
+  `execute store result score d O run function <ns>:__/f<F>/m<n> with storage S m`
+
+The extra file `<ns>:__/f<F>/m<n>` holds exactly one line: `$` followed by the
+text with each `v_k` written `$(v<k>)`; for `RawTest` it is
+`$return run execute if ` followed by the condition text. The same value used
+twice gets one `m.v` slot. A `RawTest` that needs a macro never fuses into a
+branch: its 0/1 result is stored in a register and the branch tests that
+register. Constants spliced into raw text need no register
+(`is_immediate_only` agrees).
+
+Macro files survive layout and peephole untouched: they are in the peephole's
+protected set, references through `function <loc> with storage ...` count for
+`delete_unreferenced`, and no peephole rule pastes, edits or deletes `$` lines
+or `function ... with storage` lines (`exact_function_call` rejects lines with
+extra tokens).
+
+Literal text containing `$(` is not escaped. In a string that still has a
+run-time value, the literal `$(` reaches the macro template and the game treats
+it as a macro substitution when the macro runs; only a string with no
+remaining values is emitted verbatim.
+
 ## Line comments
 
 `# <file>:<line>` (from `SourceMap::line_of`, using the file name and 1-based
@@ -84,7 +178,8 @@ register allocation and instruction selection.
 - Each emitted block is one function named by `Names::block_fn`. Values are
   held in `$f<id>.r<k>` registers from `Alloc`; constants used as operation
   operands live in `$c.<n>` / `$c.m<|n|>` holders initialized in `__/load`.
-- Private entry blocks copy each parameter holder into its parameter register.
+- Entry blocks (exported functions included) copy each parameter holder into
+  its parameter register.
 - Edge functions hold branch argument copies and are created only when the
   copies are nonempty after dropping `d == s` pairs.
 
@@ -96,12 +191,12 @@ register allocation and instruction selection.
 | `Binary(Add/Mul/Min/Max, a, b)` | Swap if `a` is a constant and `b` is not. |
 | `Binary(op, a, b)` | Copy `r(a)` to `r(d)` if different. Nonconstant `b`: `operation r(d) O <op>= r(b) O` (`+= -= *= /= %= < >`). Add/Sub with constant: `add`/`remove` by sign, `0` emits nothing, `i32::MIN` uses the `$c.m2147483648` holder. Other ops with constant `c`: `operation r(d) O <op>= <const_holder(c)> O`. Both constants: `a` has a register. |
 | `Neg(a)` | `set r(d) O 0`, then `operation r(d) O -= r(a) O`. |
-| Fused `Cmp`/`Not`/`RawTest` | Emit nothing; the branch uses the condition directly. |
-| Materialized `Cmp`/`Not`/`RawTest` | `execute store success score r(d) O <cond>`. |
+| Fused `Cmp`/`Not`/`RawTest` | Emit nothing; the branch uses the condition directly (a `RawTest` needing a macro is never fused). |
+| Materialized `Cmp`/`Not`/`RawTest` | `execute store success score r(d) O <cond>`; a `RawTest` needing a macro uses the macro form in "Macros". |
 | `Call(g, args)` | Copy each `r(arg)` into param holder `g`, `function block_fn(g, 0)`, copy `ret(g)` into `r(d)` when it has a register. |
 | `ScoreLoad` | `operation r(d) O = holder t`. |
 | `ScoreStore` | Constant value: `set holder t c`; else `operation holder t = r(value) O`. |
-| `RawCmd(s)` | Verbatim. |
+| `RawCmd(s)` | Verbatim; macro form for run-time interpolation. |
 | `Return(Some(v))` | Constant: `set ret O c`; else `operation ret O = r(v) O`. |
 
 ### Conditions
@@ -113,7 +208,7 @@ register allocation and instruction selection.
   overflows, compare against `const_holder(c)` instead. Without constants:
   `if score r(a) O < <= > >= = r(b) O`; `Ne` is `unless ... =`.
 - Fused `Not(x)`: `if score r(x) O matches 0`.
-- Fused `RawTest(s)`: `if s`.
+- Fused `RawTest(s)`: `if s` (only when no macro is needed).
 - Any other branch value: `if score r(v) O matches 1`.
 - Constant holders used by selection are added to `__/load` in ascending order.
 
@@ -159,7 +254,20 @@ line. Protected files are exported entries (`<ns>:<name>`), the entry block of
 every `#[load]`/`#[tick]` function, and `<ns>:__/load`.
 
 1. Drop self-copies: `scoreboard players operation X O = X O`.
-2. Commutative swap: the four consecutive lines
+2. Frame reuse: in one file, a line `data remove storage S s[-1]` followed later
+   by `data modify storage S s append value {}` for the same storage id `S` is
+   deleted together with that append, provided every command strictly between
+   them contains neither the text `storage S s` nor the token `return` (comment
+   lines don't matter). Repeat until no pair matches. The old frame is reused
+   because calls in between push and pop in balanced pairs and later stores
+   overwrite its keys before later loads read them.
+3. Inline one-command return target: a line `<prefix> run return run function X`
+   (prefix `execute …`, `X` not the current file) where `X` has exactly one
+   command `C` (comments ignored) that does not start with `$` or `function`
+   becomes `<prefix> run return run C`. Results go through `$…ret` holders, so
+   running `C` directly after the conditional return is equivalent and saves the
+   `function` command; `X` is deleted later if nothing else references it.
+4. Commutative swap: the four consecutive lines
    `scoreboard players operation X O <op> Y O`,
    `scoreboard players operation T O = X O`,
    `scoreboard players operation X O = Y O`,
@@ -168,14 +276,14 @@ every `#[load]`/`#[tick]` function, and `<ns>:__/load`.
    `scoreboard players operation T O = X O`,
    `scoreboard players operation X O = Y O`, and
    `scoreboard players operation Y O <op> T O`.
-3. Tail paste: if a file's last command is `function X`, `X` is a different file
+5. Tail paste: if a file's last command is `function X`, `X` is a different file
    in the map, and `X` has at most 6 commands, replace that line with all of
    `X`'s lines. Targets in a call cycle are pasted too (loop-header
    duplication: the entry test is copied into the caller).
-4. Forwarding: if a line is `function X`, `run function X`, or
+6. Forwarding: if a line is `function X`, `run function X`, or
    `run return run function X`, and `X`'s only command is `function Y`, replace
    `X` by `Y` in that line.
-5. Delete every unprotected file that no other file references through a
+7. Delete every unprotected file that no other file references through a
    `function <name>` token.
-6. Collapse each run of consecutive `#` comment lines into the last line of the
+8. Collapse each run of consecutive `#` comment lines into the last line of the
    run and drop comment lines after the last command of a file.

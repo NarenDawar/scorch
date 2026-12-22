@@ -73,6 +73,17 @@ fn sum_squares_agrees_with_real_game() {
     assert_eq!(game_value, sim_value);
 }
 
+fn parse_score(value: &str, trimmed: &str) -> (String, String, i32) {
+    let parts: Vec<&str> = value.split_whitespace().collect();
+    assert_eq!(parts.len(), 4, "bad score header: {trimmed}");
+    assert_eq!(parts[2], "=", "bad score header: {trimmed}");
+    (
+        parts[0].to_string(),
+        parts[1].to_string(),
+        parts[3].parse().expect("score value"),
+    )
+}
+
 fn parse_expects(path: &Path) -> Vec<(String, String, i32)> {
     let text = fs::read_to_string(path).expect("read program");
     let mut expects = Vec::new();
@@ -81,16 +92,76 @@ fn parse_expects(path: &Path) -> Vec<(String, String, i32)> {
         let Some(value) = trimmed.strip_prefix("// expect:") else {
             continue;
         };
-        let parts: Vec<&str> = value.split_whitespace().collect();
-        assert_eq!(parts.len(), 4, "bad expect header: {trimmed}");
-        assert_eq!(parts[2], "=", "bad expect header: {trimmed}");
-        expects.push((
-            parts[0].to_string(),
-            parts[1].to_string(),
-            parts[3].parse().expect("expect value"),
-        ));
+        expects.push(parse_score(value, trimmed));
     }
     expects
+}
+
+enum Action {
+    Set(String, String, i32),
+    Call(String),
+    Check(String, String, i32),
+}
+
+#[derive(Default)]
+struct ProgramSpec {
+    actions: Vec<Action>,
+    expects: Vec<(String, String, i32)>,
+    limit: Option<u64>,
+}
+
+impl ProgramSpec {
+    fn with_objective(self, from: &str, to: &str) -> ProgramSpec {
+        let map = |obj: String| if obj == from { to.to_string() } else { obj };
+        ProgramSpec {
+            actions: self
+                .actions
+                .into_iter()
+                .map(|action| match action {
+                    Action::Set(h, o, n) => Action::Set(h, map(o), n),
+                    Action::Check(h, o, n) => Action::Check(h, map(o), n),
+                    call => call,
+                })
+                .collect(),
+            expects: self
+                .expects
+                .into_iter()
+                .map(|(h, o, n)| (h, map(o), n))
+                .collect(),
+            limit: self.limit,
+        }
+    }
+}
+
+fn parse_program_spec(path: &Path) -> ProgramSpec {
+    let text = fs::read_to_string(path).expect("read program");
+    let mut spec = ProgramSpec::default();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("// ") else {
+            continue;
+        };
+        if let Some(value) = rest.strip_prefix("set:") {
+            let (holder, obj, n) = parse_score(value, trimmed);
+            spec.actions.push(Action::Set(holder, obj, n));
+        } else if let Some(value) = rest.strip_prefix("call:") {
+            spec.actions.push(Action::Call(value.trim().to_string()));
+        } else if let Some(value) = rest.strip_prefix("check:") {
+            let (holder, obj, n) = parse_score(value, trimmed);
+            spec.actions.push(Action::Check(holder, obj, n));
+        } else if let Some(value) = rest.strip_prefix("expect:") {
+            spec.expects.push(parse_score(value, trimmed));
+        } else if let Some(value) = rest.strip_prefix("limit:") {
+            assert!(spec.limit.is_none(), "duplicate limit header: {trimmed}");
+            spec.limit = Some(
+                value
+                    .trim()
+                    .parse()
+                    .unwrap_or_else(|_| panic!("bad limit header: {trimmed}")),
+            );
+        }
+    }
+    spec
 }
 
 #[test]
@@ -130,10 +201,62 @@ fn arith_agrees_with_real_game() {
     server.stop().expect("stop server");
 }
 
-fn parse_call(path: &Path) -> Option<String> {
-    let text = fs::read_to_string(path).expect("read program");
-    text.lines()
-        .find_map(|l| l.trim().strip_prefix("// call:").map(|c| c.trim().to_string()))
+fn assert_score(
+    server: &mut McServer,
+    machine: &Machine,
+    holder: &str,
+    obj: &str,
+    expected: i32,
+    label: &str,
+) {
+    let sim = machine.score(holder, obj);
+    let game = server.get_score(holder, obj).expect("get score");
+    assert_eq!(sim, Some(expected), "{label}: sim {holder} {obj}");
+    assert_eq!(game, Some(expected), "{label}: game {holder} {obj}");
+    assert_eq!(game, sim, "{label}: game/sim {holder} {obj}");
+}
+
+fn run_program_actions(
+    server: &mut McServer,
+    machine: &mut Machine,
+    ns: &str,
+    spec: &ProgramSpec,
+    label: &str,
+) {
+    for (holder, obj, _) in &spec.expects {
+        server
+            .cmd(&format!("scoreboard players reset {holder} {obj}"))
+            .unwrap();
+    }
+    for action in &spec.actions {
+        if let Action::Check(holder, obj, _) = action {
+            server
+                .cmd(&format!("scoreboard players reset {holder} {obj}"))
+                .unwrap();
+        }
+    }
+    for action in &spec.actions {
+        match action {
+            Action::Set(holder, obj, value) => {
+                machine.set_score(holder, obj, *value);
+                server
+                    .cmd(&format!("scoreboard objectives add {obj} dummy"))
+                    .unwrap();
+                server
+                    .cmd(&format!("scoreboard players set {holder} {obj} {value}"))
+                    .unwrap();
+            }
+            Action::Call(name) => {
+                machine.call(&format!("{ns}:{name}")).expect("sim call");
+                server
+                    .cmd(&format!("function {ns}:{name}"))
+                    .expect("run in game");
+            }
+            Action::Check(holder, obj, expected) => {
+                assert_score(server, machine, holder, obj, *expected, label);
+            }
+        }
+    }
 }
 
 fn parse_score_file(path: &Path) -> Vec<(String, String, i32)> {
@@ -209,20 +332,46 @@ fn o2_programs_and_benches_agree_with_real_game() {
     let mut ran = 0;
     for program in entries {
         let text = fs::read_to_string(&program).unwrap();
-        let expects = parse_expects(&program);
-        // test_stub relies on simulator entity stubs; error programs have no expects.
-        if expects.is_empty() || text.contains("// stub:") {
+        let spec = parse_program_spec(&program);
+        let has_check = spec
+            .actions
+            .iter()
+            .any(|action| matches!(action, Action::Check(..)));
+        // test_stub relies on simulator entity stubs; error and sim-error
+        // programs have nothing to check; runaway expects the chain limit.
+        if (spec.expects.is_empty() && !has_check) || text.contains("// stub:") {
             continue;
         }
         let stem = program.file_stem().unwrap().to_str().unwrap().to_string();
-        let call = parse_call(&program).expect("call header");
         let src = tmp.path().join("src").join(&stem);
         fs::create_dir_all(&src).unwrap();
         fs::copy(&program, src.join(format!("{stem}.sco"))).unwrap();
         let ns = format!("p_{stem}");
+        // Headers name the e2e namespace's objective (`__t`); here it is `__<ns>`.
+        let spec = spec.with_objective("__t", &format!("__{ns}"));
         let pack_dir = write_pack(&src, &ns, OptLevel::O2, tmp.path());
-        server.install_pack(&pack_dir, &format!("scorch_{ns}")).expect("install");
-        check_game_run(&mut server, &pack_dir, &format!("{ns}:{call}"), &[], &expects, &stem);
+        server
+            .install_pack(&pack_dir, &format!("scorch_{ns}"))
+            .expect("install");
+        let loaded = load_pack(&pack_dir).expect("load pack");
+        let mut machine = Machine::new(loaded);
+        if let Some(limit) = spec.limit {
+            machine.chain_limit = limit;
+            server
+                .cmd(&format!("gamerule max_command_sequence_length {limit}"))
+                .unwrap();
+        }
+        machine.run_tag("minecraft:load").expect("load tag");
+        run_program_actions(&mut server, &mut machine, &ns, &spec, &stem);
+        if spec.limit.is_some() {
+            server
+                .cmd("gamerule max_command_sequence_length 65536")
+                .unwrap();
+            machine.chain_limit = 65_536;
+        }
+        for (holder, obj, expected) in &spec.expects {
+            assert_score(&mut server, &machine, holder, obj, *expected, &stem);
+        }
         ran += 1;
     }
     assert!(ran >= 10, "only {ran} programs ran");

@@ -9,13 +9,28 @@ use scorch_sim::pack::load_pack;
 const CHAIN_LIMIT: u64 = 1_000;
 const LEVELS: [OptLevel; 3] = [OptLevel::O0, OptLevel::O1, OptLevel::O2];
 
+enum Action {
+    Set(String, String, i32),
+    Call(String),
+    Check(String, String, i32),
+}
+
 #[derive(Default)]
 struct Spec {
-    calls: Vec<String>,
+    actions: Vec<Action>,
     expects: Vec<(String, String, i32)>,
     stubs: Vec<(String, bool)>,
+    limit: Option<u64>,
     error: Option<String>,
     sim_error: Option<String>,
+}
+
+fn parse_score(value: &str, trimmed: &str) -> (String, String, i32) {
+    let parts: Vec<&str> = value.split_whitespace().collect();
+    assert_eq!(parts.len(), 4, "bad score header: {trimmed}");
+    assert_eq!(parts[2], "=", "bad score header: {trimmed}");
+    let n: i32 = parts[3].parse().expect("score value");
+    (parts[0].to_string(), parts[1].to_string(), n)
 }
 
 fn parse_spec(text: &str) -> Spec {
@@ -28,14 +43,16 @@ fn parse_spec(text: &str) -> Spec {
             continue;
         };
         if let Some(value) = rest.strip_prefix("call:") {
-            spec.calls.push(value.trim().to_string());
+            spec.actions
+                .push(Action::Call(value.trim().to_string()));
         } else if let Some(value) = rest.strip_prefix("expect:") {
-            let parts: Vec<&str> = value.split_whitespace().collect();
-            assert_eq!(parts.len(), 4, "bad expect header: {trimmed}");
-            assert_eq!(parts[2], "=", "bad expect header: {trimmed}");
-            let n: i32 = parts[3].parse().expect("expect value");
-            spec.expects
-                .push((parts[0].to_string(), parts[1].to_string(), n));
+            spec.expects.push(parse_score(value, trimmed));
+        } else if let Some(value) = rest.strip_prefix("set:") {
+            let (holder, obj, n) = parse_score(value, trimmed);
+            spec.actions.push(Action::Set(holder, obj, n));
+        } else if let Some(value) = rest.strip_prefix("check:") {
+            let (holder, obj, n) = parse_score(value, trimmed);
+            spec.actions.push(Action::Check(holder, obj, n));
         } else if let Some(value) = rest.strip_prefix("stub:") {
             let (cond, flag) = value
                 .rsplit_once('=')
@@ -46,6 +63,14 @@ fn parse_spec(text: &str) -> Spec {
                 other => panic!("bad stub value `{other}`: {trimmed}"),
             };
             spec.stubs.push((cond.trim().to_string(), flag));
+        } else if let Some(value) = rest.strip_prefix("limit:") {
+            assert!(spec.limit.is_none(), "duplicate limit header: {trimmed}");
+            spec.limit = Some(
+                value
+                    .trim()
+                    .parse()
+                    .unwrap_or_else(|_| panic!("bad limit header: {trimmed}")),
+            );
         } else if let Some(code) = rest.strip_prefix("error:") {
             assert!(spec.error.is_none(), "duplicate error header: {trimmed}");
             spec.error = Some(code.trim().to_string());
@@ -120,15 +145,29 @@ fn run_program(path: &Path) {
             ),
         };
         let mut machine = Machine::new(pack);
-        machine.chain_limit = CHAIN_LIMIT;
+        machine.chain_limit = spec.limit.unwrap_or(CHAIN_LIMIT);
         for (cond, value) in &spec.stubs {
             machine.stubs.insert(cond.clone(), *value);
         }
 
         let result = (|| -> Result<(), SimError> {
             machine.run_tag("minecraft:load")?;
-            for name in &spec.calls {
-                machine.call(&format!("t:{name}"))?;
+            for action in &spec.actions {
+                match action {
+                    Action::Set(holder, obj, n) => machine.set_score(holder, obj, *n),
+                    Action::Call(name) => {
+                        machine.call(&format!("t:{name}"))?;
+                    }
+                    Action::Check(holder, obj, expected) => {
+                        let actual = machine.score(holder, obj);
+                        assert_eq!(
+                            actual,
+                            Some(*expected),
+                            "{}: expected {holder} {obj} = {expected} at {level:?}, got {actual:?}",
+                            path.display()
+                        );
+                    }
+                }
             }
             Ok(())
         })();

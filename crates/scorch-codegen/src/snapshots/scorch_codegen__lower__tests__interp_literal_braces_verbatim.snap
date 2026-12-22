@@ -1,0 +1,9 @@
+---
+source: crates/scorch-codegen/src/lower.rs
+expression: render(&out)
+---
+d:__/f0/b0
+  # main.sco:3
+  tellraw @a {"text":"hi"}
+  # main.sco:4
+  data merge storage t:x {Count:1b}

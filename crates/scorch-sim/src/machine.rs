@@ -1,11 +1,13 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::SimError;
 use crate::cmd::{
-    Cmd, CmpKind, Cond, ExecPart, Holder, OpKind, Range, normalize_resloc,
+    Cmd, CmpKind, Cond, DataOp, ExecPart, Holder, OpKind, Range, normalize_resloc,
 };
 use crate::cost::cost_of;
+use crate::nbt::{self, Nbt, Path};
 use crate::pack::Pack;
+use crate::parse::parse_line;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RunStats {
@@ -17,11 +19,13 @@ struct Frame {
     func: String,
     pc: usize,
     cont_base: usize,
+    macro_args: Option<BTreeMap<String, Nbt>>,
 }
 
 enum Store {
     Result(Holder),
     Success(Holder),
+    ResultStorage { storage: String, path: Path },
 }
 
 enum Cont {
@@ -41,6 +45,7 @@ pub struct Machine {
     pack: Pack,
     objectives: HashSet<String>,
     scores: HashMap<String, HashMap<String, i32>>,
+    pub storage: BTreeMap<String, Nbt>,
     pub raw_log: Vec<String>,
     pub stubs: HashMap<String, bool>,
     pub chain_limit: u64,
@@ -52,6 +57,7 @@ impl Machine {
             pack,
             objectives: HashSet::new(),
             scores: HashMap::new(),
+            storage: BTreeMap::new(),
             raw_log: Vec::new(),
             stubs: HashMap::new(),
             chain_limit: 65_536,
@@ -68,6 +74,7 @@ impl Machine {
                 func: key,
                 pc: 0,
                 cont_base: 0,
+                macro_args: None,
             }],
             conts: Vec::new(),
             total: 0,
@@ -110,6 +117,7 @@ impl Machine {
                 func: fkey,
                 pc: 0,
                 cont_base: st.conts.len(),
+                macro_args: None,
             });
             self.note_depth(&mut st);
             self.charge(&mut st, 1)?;
@@ -238,6 +246,13 @@ impl Machine {
                     // Q5: booleans are materialized as 1/0 by `store success`.
                     self.put_score(&h.name, &h.obj, if result.0 { 1 } else { 0 });
                 }
+                Store::ResultStorage { storage, path } => {
+                    let root = self
+                        .storage
+                        .entry(storage)
+                        .or_insert_with(|| Nbt::Compound(BTreeMap::new()));
+                    nbt::set(root, &path, Nbt::Int(result.1)).map_err(SimError::Storage)?;
+                }
             }
         }
         Ok(result)
@@ -247,17 +262,26 @@ impl Machine {
         let cost = cost_of(&cmd);
         match cmd {
             Cmd::Execute(parts, run) => {
-                // Q13/Q15/Q16: each `if`/`unless` part counts toward the line.
-                // `execute ... run C` counts 1 + max(k-1, 0) and charges C on
-                // its own only when every condition passes; `execute` with no
-                // `run` counts 1 + k whether the condition passes or fails.
+                // Q13/Q15/Q16/Q20: each `if`/`unless` part counts toward the
+                // line. `execute ... run C` counts 1 + max(k-1, 0) and charges
+                // C on its own only when every condition passes; `execute`
+                // with no `run` counts 1 + max(k-1, 0) plus 1 if it stores.
                 let k = parts
                     .iter()
                     .filter(|p| matches!(p, ExecPart::If(_) | ExecPart::Unless(_)))
                     .count() as u64;
-                let line_cost = match run {
-                    Some(_) => 1 + k.saturating_sub(1),
-                    None => 1 + k,
+                let has_store = parts.iter().any(|p| {
+                    matches!(
+                        p,
+                        ExecPart::StoreResult(_)
+                            | ExecPart::StoreSuccess(_)
+                            | ExecPart::StoreResultStorage { .. }
+                    )
+                });
+                let line_cost = if run.is_some() {
+                    1 + k.saturating_sub(1)
+                } else {
+                    1 + k.saturating_sub(1) + u64::from(has_store)
                 };
                 self.charge(st, line_cost)?;
                 let mut all_ok = true;
@@ -276,6 +300,9 @@ impl Machine {
                         }
                         ExecPart::StoreResult(h) => stores.push(Store::Result(h)),
                         ExecPart::StoreSuccess(h) => stores.push(Store::Success(h)),
+                        ExecPart::StoreResultStorage { storage, path } => {
+                            stores.push(Store::ResultStorage { storage, path })
+                        }
                     }
                 }
                 if all_ok {
@@ -307,8 +334,83 @@ impl Machine {
                     func: key,
                     pc: 0,
                     cont_base,
+                    macro_args: None,
                 });
                 self.note_depth(st);
+            }
+            Cmd::FunctionWith { loc, storage, path } => {
+                let key = loc.0;
+                if !self.pack.functions.contains_key(&key) {
+                    return Err(SimError::UnknownFunction(key));
+                }
+                let root = self
+                    .storage
+                    .get(&storage)
+                    .ok_or_else(|| SimError::Storage(format!("missing storage `{storage}`")))?;
+                let value = match &path {
+                    Some(path) => nbt::get(root, path).map_err(SimError::Storage)?,
+                    None => root,
+                };
+                let Nbt::Compound(map) = value else {
+                    return Err(SimError::Storage(format!(
+                        "macro arguments for `{key}` are not a compound"
+                    )));
+                };
+                let args = map.clone();
+                self.charge(st, cost)?;
+                let cont_base = st.conts.len();
+                st.frames.push(Frame {
+                    func: key,
+                    pc: 0,
+                    cont_base,
+                    macro_args: Some(args),
+                });
+                self.note_depth(st);
+            }
+            Cmd::Macro(template) => {
+                self.run_macro(st, &template)?;
+            }
+            Cmd::DataModify {
+                storage,
+                path,
+                op,
+                value,
+            } => {
+                self.charge(st, cost)?;
+                let root = self
+                    .storage
+                    .entry(storage)
+                    .or_insert_with(|| Nbt::Compound(BTreeMap::new()));
+                let result = match op {
+                    DataOp::Set => nbt::set(root, &path, value),
+                    DataOp::Append => nbt::append(root, &path, value),
+                };
+                result.map_err(SimError::Storage)?;
+                self.finish_command(st, (true, 1))?;
+            }
+            Cmd::DataRemove { storage, path } => {
+                self.charge(st, cost)?;
+                let removed = match self.storage.get_mut(&storage) {
+                    Some(root) => nbt::remove(root, &path),
+                    None => false,
+                };
+                let result = if removed { (true, 1) } else { (false, 0) };
+                self.finish_command(st, result)?;
+            }
+            Cmd::DataGet { storage, path } => {
+                self.charge(st, cost)?;
+                let root = self
+                    .storage
+                    .get(&storage)
+                    .ok_or_else(|| SimError::Storage(format!("missing storage `{storage}`")))?;
+                let value = nbt::get(root, &path).map_err(SimError::Storage)?;
+                let Nbt::Int(value) = value else {
+                    return Err(SimError::Storage(format!(
+                        "data get storage `{storage}` did not resolve to an int"
+                    )));
+                };
+                let value = *value;
+                self.finish_command(st, (true, value))?;
             }
             Cmd::FunctionTag(loc) => {
                 let key = loc.0;
@@ -332,6 +434,7 @@ impl Machine {
                             func: f,
                             pc: 0,
                             cont_base: 0,
+                            macro_args: None,
                         }],
                         conts: Vec::new(),
                         total: st.total,
@@ -398,6 +501,26 @@ impl Machine {
                 let result = self.eval_op(&target, kind, &source)?;
                 self.finish_command(st, result)?;
             }
+        }
+        Ok(())
+    }
+
+    fn run_macro(&mut self, st: &mut State, template: &str) -> Result<(), SimError> {
+        let text = {
+            let frame = st
+                .frames
+                .last()
+                .ok_or_else(|| SimError::Macro("macro line outside a function".into()))?;
+            let args = frame.macro_args.as_ref().ok_or_else(|| {
+                SimError::Macro("macro line in function called without `with storage`".into())
+            })?;
+            substitute_macro(template, args)?
+        };
+        let cmd = parse_line(&text)
+            .map_err(|err| SimError::Macro(format!("`{text}`: {}", err.msg)))?;
+        match cmd {
+            Some(cmd) => self.start_cmd(st, cmd)?,
+            None => self.finish_command(st, (true, 0))?,
         }
         Ok(())
     }
@@ -472,6 +595,34 @@ impl Machine {
             }
         }
     }
+}
+
+fn substitute_macro(template: &str, args: &BTreeMap<String, Nbt>) -> Result<String, SimError> {
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(pos) = rest.find("$(") {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + 2..];
+        let close = after
+            .find(')')
+            .ok_or_else(|| SimError::Macro(format!("unterminated macro in `{template}`")))?;
+        let name = &after[..close];
+        let value = args
+            .get(name)
+            .ok_or_else(|| SimError::Macro(format!("missing macro argument `{name}`")))?;
+        match value {
+            Nbt::Int(v) => out.push_str(&v.to_string()),
+            Nbt::Str(s) => out.push_str(s),
+            _ => {
+                return Err(SimError::Macro(format!(
+                    "macro argument `{name}` is not an int or string"
+                )));
+            }
+        }
+        rest = &after[close + 1..];
+    }
+    out.push_str(rest);
+    Ok(out)
 }
 
 fn range_matches(v: i32, range: Range) -> bool {
@@ -890,6 +1041,162 @@ mod tests {
         assert_eq!(
             m.call("d:main").unwrap_err(),
             SimError::MissingObjective("nope".into())
+        );
+    }
+
+    #[test]
+    fn stack_roundtrip() {
+        let mut m = machine(&[(
+            "t:main",
+            "data modify storage t:__ s append value {}\n\
+             execute store result storage t:__ s[-1].h0 int 1 run scoreboard players get $a t\n\
+             scoreboard players set $a t 0\n\
+             execute store result score $a t run data get storage t:__ s[-1].h0\n\
+             data remove storage t:__ s[-1]",
+        )]);
+        m.set_score("$a", "t", 41);
+        let stats = m.call("t:main").unwrap();
+        assert_eq!(m.score("$a", "t"), Some(41));
+        assert_eq!(
+            m.storage.get("t:__"),
+            Some(&Nbt::Compound(BTreeMap::from([(
+                "s".to_string(),
+                Nbt::List(Vec::new())
+            )])))
+        );
+        assert_eq!(stats.commands, 8);
+    }
+
+    #[test]
+    fn macro_min_int() {
+        let mut m = machine(&[
+            (
+                "t:main",
+                "execute store result storage t:__ m.v int 1 run scoreboard players get $x t\n\
+                 function t:mac with storage t:__ m",
+            ),
+            ("t:mac", "$scoreboard players set $y t $(v)"),
+        ]);
+        m.set_score("$x", "t", i32::MIN);
+        let stats = m.call("t:main").unwrap();
+        assert_eq!(m.score("$y", "t"), Some(i32::MIN));
+        assert_eq!(stats.commands - 1 - 2, 2);
+        assert_eq!(stats.commands, 5);
+    }
+
+    #[test]
+    fn macro_raw_log() {
+        let mut m = machine(&[
+            ("t:main", "function t:mac with storage t:__ m"),
+            ("t:mac", "$tp @s $(x) 64 $(z)"),
+        ]);
+        m.storage.insert(
+            "t:__".into(),
+            Nbt::Compound(BTreeMap::from([(
+                "m".to_string(),
+                Nbt::Compound(BTreeMap::from([
+                    ("x".to_string(), Nbt::Int(3)),
+                    ("z".to_string(), Nbt::Int(-5)),
+                ])),
+            )])),
+        );
+        m.call("t:main").unwrap();
+        assert_eq!(m.raw_log, vec!["tp @s 3 64 -5".to_string()]);
+    }
+
+    fn set_macro_v(m: &mut Machine, v: i32) {
+        m.storage.insert(
+            "t:__".into(),
+            Nbt::Compound(BTreeMap::from([(
+                "m".to_string(),
+                Nbt::Compound(BTreeMap::from([("v".to_string(), Nbt::Int(v))])),
+            )])),
+        );
+    }
+
+    #[test]
+    fn macro_test_true_false() {
+        let mut m = machine(&[
+            (
+                "t:main",
+                "execute store result score $r t run function t:mt with storage t:__ m",
+            ),
+            ("t:mt", "$return run execute if score $one t matches $(v)"),
+        ]);
+        m.set_score("$one", "t", 1);
+        m.set_score("$r", "t", 99);
+        set_macro_v(&mut m, 1);
+        let stats = m.call("t:main").unwrap();
+        assert_eq!(m.score("$r", "t"), Some(1));
+        assert_eq!(stats.commands - 1, 3);
+
+        m.set_score("$r", "t", 99);
+        set_macro_v(&mut m, 5);
+        let stats = m.call("t:main").unwrap();
+        assert_eq!(m.score("$r", "t"), Some(0));
+        assert_eq!(stats.commands - 1, 3);
+    }
+
+    #[test]
+    fn macro_missing_key() {
+        let mut m = machine(&[
+            ("t:main", "function t:mac with storage t:__ m"),
+            ("t:mac", "$scoreboard players set $y t $(v)"),
+        ]);
+        m.storage.insert(
+            "t:__".into(),
+            Nbt::Compound(BTreeMap::from([(
+                "m".to_string(),
+                Nbt::Compound(BTreeMap::new()),
+            )])),
+        );
+        assert!(matches!(
+            m.call("t:main").unwrap_err(),
+            SimError::Macro(_)
+        ));
+    }
+
+    #[test]
+    fn get_missing_path() {
+        let mut m = machine(&[("t:main", "data get storage t:__ nope")]);
+        m.storage
+            .insert("t:__".into(), Nbt::Compound(BTreeMap::new()));
+        assert!(matches!(
+            m.call("t:main").unwrap_err(),
+            SimError::Storage(_)
+        ));
+    }
+
+    #[test]
+    fn remove_missing_is_noop() {
+        let mut m = machine(&[(
+            "t:main",
+            "data remove storage t:__ missing\n\
+             data remove storage t:__ s[5]",
+        )]);
+        let original = Nbt::Compound(BTreeMap::from([(
+            "s".to_string(),
+            Nbt::List(vec![Nbt::Int(1)]),
+        )]));
+        m.storage.insert("t:__".into(), original.clone());
+        let stats = m.call("t:main").unwrap();
+        assert_eq!(stats.commands, 3);
+        assert_eq!(m.storage.get("t:__"), Some(&original));
+    }
+
+    #[test]
+    fn execute_no_run_cost() {
+        assert_eq!(
+            exec_cost("execute if score $a o matches 1", 1, 1),
+            1
+        );
+        assert_eq!(
+            exec_cost(
+                "execute store success score $r o if score $a o matches 1",
+                1,
+                1
+            ),
+            2
         );
     }
 }

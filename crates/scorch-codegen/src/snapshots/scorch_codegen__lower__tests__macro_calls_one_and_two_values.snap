@@ -1,0 +1,20 @@
+---
+source: crates/scorch-codegen/src/lower.rs
+expression: render(&out)
+---
+d:__/f0/b0
+  scoreboard players operation $f0.v0 __d = $f0.p0 __d
+  # main.sco:3
+  execute store result storage d:__ m.v0 int 1 run scoreboard players get $f0.v0 __d
+  function d:__/f0/m0 with storage d:__ m
+d:__/f0/m0
+  $say $(v0)
+d:__/f1/b0
+  scoreboard players operation $f1.v0 __d = $f1.p0 __d
+  scoreboard players operation $f1.v1 __d = $f1.p1 __d
+  # main.sco:6
+  execute store result storage d:__ m.v0 int 1 run scoreboard players get $f1.v0 __d
+  execute store result storage d:__ m.v1 int 1 run scoreboard players get $f1.v1 __d
+  function d:__/f1/m0 with storage d:__ m
+d:__/f1/m0
+  $tp @s $(v0) 64 $(v1) $(v0)

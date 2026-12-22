@@ -2,6 +2,7 @@ use crate::diag::Diagnostic;
 use crate::span::{FileId, Span};
 use crate::token::{Token, TokenKind};
 
+#[allow(clippy::result_large_err)]
 pub fn lex(file: FileId, src: &str) -> Result<Vec<Token>, Diagnostic> {
     let bytes = src.as_bytes();
     let mut tokens = Vec::new();
@@ -270,12 +271,7 @@ pub fn lex(file: FileId, src: &str) -> Result<Vec<Token>, Diagnostic> {
 }
 
 fn error(code: &'static str, message: impl Into<String>, primary: Span) -> Diagnostic {
-    Diagnostic {
-        code,
-        message: message.into(),
-        primary,
-        labels: Vec::new(),
-    }
+    Diagnostic::new(code, message, primary)
 }
 
 #[cfg(test)]
