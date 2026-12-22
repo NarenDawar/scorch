@@ -1,9 +1,10 @@
-use scorch_sema::{FuncId, Ty};
+use scorch_sema::{ArrayId, ArrayInfo, FuncId, Ty};
 use scorch_syntax::span::Span;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Module {
     pub funcs: Vec<Function>,
+    pub arrays: Vec<ArrayInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,6 +70,17 @@ pub enum InstKind {
     Call(FuncId, Vec<Value>),
     ScoreLoad { holder: String, obj: String },
     ScoreStore { holder: String, obj: String, value: Value },
+    ArrayLoad {
+        array: ArrayId,
+        index: Value,
+        in_bounds: bool,
+    },
+    ArrayStore {
+        array: ArrayId,
+        index: Value,
+        value: Value,
+        in_bounds: bool,
+    },
     RawCmd(Vec<RawPart>),
     RawTest(Vec<RawPart>),
 }

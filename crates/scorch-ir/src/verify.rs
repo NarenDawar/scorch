@@ -353,6 +353,47 @@ fn verify_function(m: &Module, f: &Function) -> Result<(), String> {
                         ));
                     }
                 }
+                InstKind::ArrayLoad { array, index, .. } => {
+                    let Some(info) = m.arrays.get(array.0 as usize) else {
+                        return Err(format!(
+                            "array_load uses unknown array a{} (function {})",
+                            array.0, f.name
+                        ));
+                    };
+                    expect_result(f, inst, info.elem, "array_load")?;
+                    let t = use_value(f, &defs, &idom, b, order, *index)?;
+                    if t != Ty::Int {
+                        return Err(format!(
+                            "array_load index must be int (function {})",
+                            f.name
+                        ));
+                    }
+                }
+                InstKind::ArrayStore { array, index, value, .. } => {
+                    let Some(info) = m.arrays.get(array.0 as usize) else {
+                        return Err(format!(
+                            "array_store uses unknown array a{} (function {})",
+                            array.0, f.name
+                        ));
+                    };
+                    expect_no_result(f, inst, "array_store")?;
+                    let ti = use_value(f, &defs, &idom, b, order, *index)?;
+                    if ti != Ty::Int {
+                        return Err(format!(
+                            "array_store index must be int (function {})",
+                            f.name
+                        ));
+                    }
+                    let tv = use_value(f, &defs, &idom, b, order, *value)?;
+                    if tv != info.elem {
+                        return Err(format!(
+                            "array_store value has type {}, expected {} (function {})",
+                            ty_name(tv),
+                            ty_name(info.elem),
+                            f.name
+                        ));
+                    }
+                }
                 InstKind::RawCmd(parts) => {
                     expect_no_result(f, inst, "raw_cmd")?;
                     for v in RawPart::values(parts) {
@@ -522,7 +563,17 @@ mod tests {
     }
 
     fn module(f: Function) -> Module {
-        Module { funcs: vec![f] }
+        Module {
+            funcs: vec![f],
+            arrays: Vec::new(),
+        }
+    }
+
+    fn module_with_arrays(f: Function, arrays: Vec<scorch_sema::ArrayInfo>) -> Module {
+        Module {
+            funcs: vec![f],
+            arrays,
+        }
     }
 
     #[test]
@@ -828,5 +879,140 @@ mod tests {
             let err = verify(&module(f)).unwrap_err();
             assert!(err.to_lowercase().contains(name), "{name}: {err}");
         }
+    }
+
+    fn array_info() -> scorch_sema::ArrayInfo {
+        scorch_sema::ArrayInfo {
+            name: "a".to_string(),
+            elem: Ty::Int,
+            len: 4,
+        }
+    }
+
+    #[test]
+    fn verify_accepts_array_load_and_store() {
+        let f = func(
+            "f",
+            Ty::Int,
+            vec![Ty::Int, Ty::Int],
+            vec![Block {
+                params: vec![Value(0)],
+                insts: vec![
+                    inst(
+                        Some(1),
+                        InstKind::ArrayLoad {
+                            array: scorch_sema::ArrayId(0),
+                            index: Value(0),
+                            in_bounds: false,
+                        },
+                    ),
+                    inst(
+                        None,
+                        InstKind::ArrayStore {
+                            array: scorch_sema::ArrayId(0),
+                            index: Value(0),
+                            value: Value(1),
+                            in_bounds: false,
+                        },
+                    ),
+                ],
+                term: Terminator::Return(Some(Value(1))),
+            }],
+        );
+        assert_eq!(verify(&module_with_arrays(f, vec![array_info()])), Ok(()));
+    }
+
+    #[test]
+    fn verify_rejects_bad_array_id() {
+        let f = func(
+            "f",
+            Ty::Int,
+            vec![Ty::Int, Ty::Int],
+            vec![Block {
+                params: vec![Value(0)],
+                insts: vec![inst(
+                    Some(1),
+                    InstKind::ArrayLoad {
+                        array: scorch_sema::ArrayId(1),
+                        index: Value(0),
+                        in_bounds: false,
+                    },
+                )],
+                term: Terminator::Return(Some(Value(1))),
+            }],
+        );
+        let err = verify(&module_with_arrays(f, vec![array_info()])).unwrap_err();
+        assert!(err.contains("array"), "{err}");
+    }
+
+    #[test]
+    fn verify_rejects_bool_array_index() {
+        let f = func(
+            "f",
+            Ty::Int,
+            vec![Ty::Bool, Ty::Int],
+            vec![Block {
+                params: vec![Value(0)],
+                insts: vec![inst(
+                    Some(1),
+                    InstKind::ArrayLoad {
+                        array: scorch_sema::ArrayId(0),
+                        index: Value(0),
+                        in_bounds: false,
+                    },
+                )],
+                term: Terminator::Return(Some(Value(1))),
+            }],
+        );
+        let err = verify(&module_with_arrays(f, vec![array_info()])).unwrap_err();
+        assert!(err.contains("index"), "{err}");
+    }
+
+    #[test]
+    fn verify_rejects_wrong_array_store_value_type() {
+        let f = func(
+            "f",
+            Ty::Unit,
+            vec![Ty::Int, Ty::Bool],
+            vec![Block {
+                params: vec![Value(0), Value(1)],
+                insts: vec![inst(
+                    None,
+                    InstKind::ArrayStore {
+                        array: scorch_sema::ArrayId(0),
+                        index: Value(0),
+                        value: Value(1),
+                        in_bounds: false,
+                    },
+                )],
+                term: Terminator::Return(None),
+            }],
+        );
+        let err = verify(&module_with_arrays(f, vec![array_info()])).unwrap_err();
+        assert!(err.contains("value"), "{err}");
+    }
+
+    #[test]
+    fn verify_rejects_array_store_with_result() {
+        let f = func(
+            "f",
+            Ty::Unit,
+            vec![Ty::Int, Ty::Int, Ty::Int],
+            vec![Block {
+                params: vec![Value(0), Value(1)],
+                insts: vec![inst(
+                    Some(2),
+                    InstKind::ArrayStore {
+                        array: scorch_sema::ArrayId(0),
+                        index: Value(0),
+                        value: Value(1),
+                        in_bounds: false,
+                    },
+                )],
+                term: Terminator::Return(None),
+            }],
+        );
+        let err = verify(&module_with_arrays(f, vec![array_info()])).unwrap_err();
+        assert!(err.contains("array_store") && err.contains("result"), "{err}");
     }
 }

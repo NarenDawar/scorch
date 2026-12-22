@@ -19,6 +19,8 @@ pub fn pure_functions(m: &Module) -> Vec<bool> {
                 match &inst.kind {
                     InstKind::ScoreLoad { .. }
                     | InstKind::ScoreStore { .. }
+                    | InstKind::ArrayLoad { .. }
+                    | InstKind::ArrayStore { .. }
                     | InstKind::RawCmd(_)
                     | InstKind::RawTest(_) => true,
                     InstKind::Call(fid, _) => !pure.get(fid.0 as usize).copied().unwrap_or(false),

@@ -71,7 +71,10 @@ pub fn build_module(files: &[ast::File], sema: &Sema) -> Module {
             build_function(info, decl, sema)
         })
         .collect();
-    Module { funcs }
+    Module {
+        funcs,
+        arrays: sema.arrays.clone(),
+    }
 }
 
 fn build_function(info: &FuncInfo, decl: &ast::FnDecl, sema: &Sema) -> Function {
@@ -250,7 +253,20 @@ impl<'a> Builder<'a> {
                 let parts = self.lower_raw_parts(lit, expr.span);
                 Some(self.emit_val(InstKind::RawTest(parts), Ty::Bool, expr.span))
             }
-            ExprKind::Index(_, _) => unreachable!("arrays: lowered in the next task"),
+            ExprKind::Index(name, index) => {
+                let array = self.sema.array_uses[&name.span];
+                let index = self.lower_value(index);
+                let elem = self.sema.arrays[array.0 as usize].elem;
+                Some(self.emit_val(
+                    InstKind::ArrayLoad {
+                        array,
+                        index,
+                        in_bounds: false,
+                    },
+                    elem,
+                    expr.span,
+                ))
+            }
         }
     }
 
@@ -566,7 +582,47 @@ impl<'a> Builder<'a> {
                     }
                 }
             }
-            Place::Index { .. } => unreachable!("arrays: lowered in the next task"),
+            Place::Index { name, index } => {
+                let array = self.sema.array_uses[&name.span];
+                let elem = self.sema.arrays[array.0 as usize].elem;
+                let index = self.lower_value(index);
+                match op {
+                    None => {
+                        let value = self.lower_value(value);
+                        self.emit_void(
+                            InstKind::ArrayStore {
+                                array,
+                                index,
+                                value,
+                                in_bounds: false,
+                            },
+                            span,
+                        );
+                    }
+                    Some(op) => {
+                        let load = self.emit_val(
+                            InstKind::ArrayLoad {
+                                array,
+                                index,
+                                in_bounds: false,
+                            },
+                            elem,
+                            span,
+                        );
+                        let rhs = self.lower_value(value);
+                        let result = self.lower_binop(op, load, rhs, span);
+                        self.emit_void(
+                            InstKind::ArrayStore {
+                                array,
+                                index,
+                                value: result,
+                                in_bounds: false,
+                            },
+                            span,
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -766,6 +822,19 @@ impl<'a> Builder<'a> {
                         }
                     }
                     InstKind::ScoreStore { value, .. } => {
+                        if *value == old {
+                            *value = new;
+                        }
+                    }
+                    InstKind::ArrayLoad { index, .. } => {
+                        if *index == old {
+                            *index = new;
+                        }
+                    }
+                    InstKind::ArrayStore { index, value, .. } => {
+                        if *index == old {
+                            *index = new;
+                        }
                         if *value == old {
                             *value = new;
                         }

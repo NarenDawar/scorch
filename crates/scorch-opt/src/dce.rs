@@ -25,6 +25,7 @@ fn is_volatile(kind: &InstKind, pure: &[bool]) -> bool {
     match kind {
         InstKind::ScoreLoad { .. }
         | InstKind::ScoreStore { .. }
+        | InstKind::ArrayStore { .. }
         | InstKind::RawCmd(_)
         | InstKind::RawTest(_) => true,
         InstKind::Call(fid, _) => !pure.get(fid.0 as usize).copied().unwrap_or(false),
@@ -190,6 +191,65 @@ fn f(c: bool) -> int {
         insta::assert_snapshot!(
             "dce_drops_unused_block_param",
             before_after(&before, &after)
+        );
+    }
+
+    #[test]
+    fn dce_removes_unused_array_load_keeps_store() {
+        let mut m = compile(
+            r#"
+var a: [int; 2];
+fn f() {
+    let x = a[0];
+    a[1] = 2;
+}
+"#,
+        );
+        let mut pass = Dce;
+        assert!(pass.run(&mut m));
+        let f = m.funcs.iter().find(|f| f.name == "f").expect("f");
+        let kinds: Vec<&InstKind> = f
+            .blocks
+            .iter()
+            .flat_map(|b| &b.insts)
+            .map(|i| &i.kind)
+            .collect();
+        assert!(
+            !kinds
+                .iter()
+                .any(|k| matches!(k, InstKind::ArrayLoad { .. })),
+            "unused array load should be removed"
+        );
+        assert!(
+            kinds
+                .iter()
+                .any(|k| matches!(k, InstKind::ArrayStore { .. })),
+            "array store must stay"
+        );
+    }
+
+    #[test]
+    fn dce_keeps_call_that_only_stores_array() {
+        let mut m = compile(
+            r#"
+var a: [int; 2];
+fn set() {
+    a[0] = 1;
+}
+fn f() {
+    set();
+}
+"#,
+        );
+        let mut pass = Dce;
+        assert!(!pass.run(&mut m));
+        let f = m.funcs.iter().find(|f| f.name == "f").expect("f");
+        assert!(
+            f.blocks
+                .iter()
+                .flat_map(|b| &b.insts)
+                .any(|i| matches!(i.kind, InstKind::Call(..))),
+            "call to array-writing function must stay"
         );
     }
 }

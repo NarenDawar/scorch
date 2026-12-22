@@ -200,6 +200,11 @@ fn block_uses(block: &Block) -> Vec<Value> {
                 }
             }
             InstKind::ScoreStore { value, .. } => push_use(&mut uses, *value),
+            InstKind::ArrayLoad { index, .. } => push_use(&mut uses, *index),
+            InstKind::ArrayStore { index, value, .. } => {
+                push_use(&mut uses, *index);
+                push_use(&mut uses, *value);
+            }
             InstKind::RawCmd(parts) | InstKind::RawTest(parts) => {
                 for v in scorch_ir::RawPart::values(parts) {
                     push_use(&mut uses, v);
@@ -746,6 +751,7 @@ fn f() -> int {
                     },
                 ],
             }],
+            arrays: Vec::new(),
         }
     }
 
@@ -843,6 +849,7 @@ fn f() -> int {
                     },
                 ],
             }],
+            arrays: Vec::new(),
         }
     }
 
@@ -916,6 +923,7 @@ fn f() -> int {
                     },
                 ],
             }],
+            arrays: Vec::new(),
         }
     }
 

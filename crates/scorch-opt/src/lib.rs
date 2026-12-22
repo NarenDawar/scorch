@@ -75,6 +75,11 @@ pub fn replace_all_uses(f: &mut Function, old: Value, new: Value) {
                 InstKind::Neg(a) | InstKind::Not(a) | InstKind::Copy(a) => sub(a, old, new),
                 InstKind::Call(_, args) => sub_args(args, old, new),
                 InstKind::ScoreStore { value, .. } => sub(value, old, new),
+                InstKind::ArrayLoad { index, .. } => sub(index, old, new),
+                InstKind::ArrayStore { index, value, .. } => {
+                    sub(index, old, new);
+                    sub(value, old, new);
+                }
                 InstKind::RawCmd(parts) | InstKind::RawTest(parts) => {
                     for part in parts {
                         if let RawPart::Val(v) = part {
@@ -117,6 +122,11 @@ pub(crate) fn count_uses(f: &Function) -> HashMap<Value, usize> {
                     }
                 }
                 InstKind::ScoreStore { value, .. } => bump(*value),
+                InstKind::ArrayLoad { index, .. } => bump(*index),
+                InstKind::ArrayStore { index, value, .. } => {
+                    bump(*index);
+                    bump(*value);
+                }
                 InstKind::RawCmd(parts) | InstKind::RawTest(parts) => {
                     for v in RawPart::values(parts) {
                         bump(v);
@@ -189,5 +199,253 @@ pub(crate) mod test_support {
 
     pub fn before_after(before: &str, after: &str) -> String {
         format!("=== before ===\n{before}=== after ===\n{after}")
+    }
+}
+
+#[cfg(test)]
+mod array_tests {
+    use scorch_ir::interp::{Env, InterpError, call};
+    use scorch_ir::verify::verify;
+    use scorch_sema::FuncId;
+
+    use super::*;
+    use crate::test_support::compile;
+
+    fn both(src: &str) -> [Module; 2] {
+        let built = compile(src);
+        assert_eq!(verify(&built), Ok(()));
+        let mut optimized = built.clone();
+        optimize(&mut optimized, OptLevel::O2);
+        assert_eq!(verify(&optimized), Ok(()));
+        [built, optimized]
+    }
+
+    fn func_id(m: &Module, name: &str) -> FuncId {
+        let index = m
+            .funcs
+            .iter()
+            .position(|f| f.name == name)
+            .unwrap_or_else(|| panic!("no function `{name}`"));
+        FuncId(index as u32)
+    }
+
+    fn run(
+        m: &Module,
+        name: &str,
+        args: &[i32],
+        env: &mut Env,
+    ) -> Result<Option<i32>, InterpError> {
+        call(m, func_id(m, name), args, env)
+    }
+
+    fn score(env: &Env, holder: &str, obj: &str) -> Option<i32> {
+        env.scores
+            .get(&(holder.to_string(), obj.to_string()))
+            .copied()
+    }
+
+    const SWAP_SRC: &str = r##"
+var a: [int; 4];
+export fn setup() {
+    a[0] = 10;
+    a[1] = 20;
+    a[2] = 30;
+    a[3] = 40;
+}
+export fn swap(i: int, j: int) {
+    let t = a[i];
+    a[i] = a[j];
+    a[j] = t;
+}
+export fn write_read(i: int, j: int) -> int {
+    a[i] = 1;
+    let x = a[j];
+    score("#r", "o") = x;
+    return x;
+}"##;
+
+    #[test]
+    fn array_swap_aliasing() {
+        for m in both(SWAP_SRC) {
+            let mut env = Env::new(1_000_000);
+            run(&m, "setup", &[], &mut env).unwrap();
+            assert_eq!(env.arrays[0], vec![10, 20, 30, 40]);
+
+            run(&m, "swap", &[1, 1], &mut env).unwrap();
+            assert_eq!(env.arrays[0], vec![10, 20, 30, 40]);
+
+            run(&m, "swap", &[0, 2], &mut env).unwrap();
+            assert_eq!(env.arrays[0], vec![30, 20, 10, 40]);
+
+            let mut env = Env::new(1_000_000);
+            run(&m, "setup", &[], &mut env).unwrap();
+            assert_eq!(run(&m, "write_read", &[1, 1], &mut env), Ok(Some(1)));
+            assert_eq!(env.arrays[0][1], 1);
+            assert_eq!(score(&env, "#r", "o"), Some(1));
+        }
+    }
+
+    const BOUNDS_SRC: &str = r##"
+var a: [int; 3];
+export fn setup() {
+    a[0] = 7;
+    a[1] = 8;
+    a[2] = 9;
+}
+export fn read() -> int {
+    let i = score("#i", "o");
+    let v = a[i];
+    score("#r", "o") = v;
+    return v;
+}
+export fn write(v: int) {
+    let i = score("#i", "o");
+    a[i] = v;
+}
+export fn read_overflow() -> int {
+    let i = score("#i", "o") + 1;
+    let v = a[i];
+    score("#r", "o") = v;
+    return v;
+}
+export fn write_overflow(v: int) {
+    let i = score("#i", "o") + 1;
+    a[i] = v;
+}"##;
+
+    #[test]
+    fn array_out_of_range_reads_zero_and_writes_nothing() {
+        for m in both(BOUNDS_SRC) {
+            let mut env = Env::new(1_000_000);
+            run(&m, "setup", &[], &mut env).unwrap();
+            for idx in [-1, 3, i32::MIN] {
+                env.scores.insert(("#i".to_string(), "o".to_string()), idx);
+                assert_eq!(run(&m, "read", &[], &mut env), Ok(Some(0)), "idx {idx}");
+                assert_eq!(score(&env, "#r", "o"), Some(0), "idx {idx}");
+                run(&m, "write", &[100], &mut env).unwrap();
+                assert_eq!(env.arrays[0], vec![7, 8, 9], "idx {idx}");
+            }
+            env.scores
+                .insert(("#i".to_string(), "o".to_string()), i32::MAX);
+            assert_eq!(run(&m, "read_overflow", &[], &mut env), Ok(Some(0)));
+            assert_eq!(score(&env, "#r", "o"), Some(0));
+            run(&m, "write_overflow", &[100], &mut env).unwrap();
+            assert_eq!(env.arrays[0], vec![7, 8, 9]);
+        }
+    }
+
+    const COMPOUND_INDEX_SRC: &str = r##"
+var a: [int; 3];
+fn f() -> int {
+    score("#c", "o") += 1;
+    return 1;
+}
+export fn bump() {
+    a[f()] += 1;
+}"##;
+
+    #[test]
+    fn array_compound_index_evaluated_once() {
+        for m in both(COMPOUND_INDEX_SRC) {
+            let mut env = Env::new(1_000_000);
+            run(&m, "bump", &[], &mut env).unwrap();
+            assert_eq!(score(&env, "#c", "o"), Some(1));
+            assert_eq!(env.arrays[0], vec![0, 1, 0]);
+            run(&m, "bump", &[], &mut env).unwrap();
+            assert_eq!(score(&env, "#c", "o"), Some(2));
+            assert_eq!(env.arrays[0], vec![0, 2, 0]);
+        }
+    }
+
+    const COMPOUND_ORDER_SRC: &str = r#"
+var a: [int; 2];
+fn g() -> int {
+    a[0] = 100;
+    return 5;
+}
+export fn f() -> int {
+    a[0] = 10;
+    a[0] += g();
+    return a[0];
+}
+"#;
+
+    #[test]
+    fn array_compound_loads_before_rhs() {
+        for m in both(COMPOUND_ORDER_SRC) {
+            let mut env = Env::new(1_000_000);
+            assert_eq!(run(&m, "f", &[], &mut env), Ok(Some(15)));
+            assert_eq!(env.arrays[0][0], 15);
+        }
+    }
+
+    const INDIRECT_SRC: &str = r##"
+var a: [int; 4];
+export fn setup() {
+    a[0] = 1;
+    a[1] = 2;
+    a[2] = 3;
+    a[3] = 0;
+}
+export fn indirect() {
+    let i = score("#i", "o");
+    let j = score("#j", "o");
+    a[a[i]] = a[a[j]];
+}"##;
+
+    #[test]
+    fn array_indirect_indexes() {
+        for m in both(INDIRECT_SRC) {
+            let mut env = Env::new(1_000_000);
+            run(&m, "setup", &[], &mut env).unwrap();
+            env.scores.insert(("#i".to_string(), "o".to_string()), 0);
+            env.scores.insert(("#j".to_string(), "o".to_string()), 2);
+            run(&m, "indirect", &[], &mut env).unwrap();
+            assert_eq!(env.arrays[0], vec![1, 0, 3, 0]);
+        }
+    }
+
+    const PERSIST_SRC: &str = r#"
+var a: [int; 2];
+export fn add(v: int) {
+    a[0] += v;
+}
+"#;
+
+    #[test]
+    fn array_contents_persist_across_calls() {
+        for m in both(PERSIST_SRC) {
+            let mut env = Env::new(1_000_000);
+            run(&m, "add", &[5], &mut env).unwrap();
+            assert_eq!(env.arrays[0], vec![5, 0]);
+            run(&m, "add", &[7], &mut env).unwrap();
+            assert_eq!(env.arrays[0], vec![12, 0]);
+
+            let mut fresh = Env::new(1_000_000);
+            run(&m, "add", &[1], &mut fresh).unwrap();
+            assert_eq!(fresh.arrays[0], vec![1, 0]);
+        }
+    }
+
+    const BOOL_COND_SRC: &str = r#"
+var b: [bool; 2];
+export fn check(x: int) -> int {
+    b[0] = false;
+    b[1] = true;
+    if b[x] {
+        return 1;
+    }
+    return 0;
+}
+"#;
+
+    #[test]
+    fn array_bool_condition() {
+        for m in both(BOOL_COND_SRC) {
+            let mut env = Env::new(1_000_000);
+            assert_eq!(run(&m, "check", &[0], &mut env), Ok(Some(0)));
+            assert_eq!(env.arrays[0], vec![0, 1]);
+            assert_eq!(run(&m, "check", &[1], &mut env), Ok(Some(1)));
+        }
     }
 }

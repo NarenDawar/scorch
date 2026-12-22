@@ -348,6 +348,9 @@ fn select_inst(
                 ));
             }
         }
+        InstKind::ArrayLoad { .. } | InstKind::ArrayStore { .. } => {
+            unreachable!("arrays: code generation is the next task")
+        }
         InstKind::RawCmd(parts) => match macros::resolve_raw(parts, consts) {
             RawText::Plain(text) => out.push(text),
             RawText::Macro { values, template } => {

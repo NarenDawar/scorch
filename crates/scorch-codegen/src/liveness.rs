@@ -93,6 +93,8 @@ impl Liveness {
 pub(crate) fn inst_uses(kind: &InstKind) -> Vec<Value> {
     match kind {
         InstKind::Iconst(_) | InstKind::ScoreLoad { .. } => Vec::new(),
+        InstKind::ArrayLoad { index, .. } => vec![*index],
+        InstKind::ArrayStore { index, value, .. } => vec![*index, *value],
         InstKind::RawCmd(parts) | InstKind::RawTest(parts) => {
             scorch_ir::ir::RawPart::values(parts).collect()
         }

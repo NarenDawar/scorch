@@ -10,6 +10,7 @@ pub struct Env {
     pub stubs: HashMap<String, bool>,
     pub raw_log: Vec<String>,
     pub fuel: u64,
+    pub arrays: Vec<Vec<i32>>,
 }
 
 impl Env {
@@ -19,6 +20,7 @@ impl Env {
             stubs: HashMap::new(),
             raw_log: Vec::new(),
             fuel,
+            arrays: Vec::new(),
         }
     }
 }
@@ -29,6 +31,7 @@ pub enum InterpError {
     UnstubbedTest(String),
     Unreachable,
     CallDepth,
+    BadBounds,
 }
 
 const MAX_CALL_DEPTH: usize = 2000;
@@ -51,6 +54,9 @@ fn call_at(
 ) -> Result<Option<i32>, InterpError> {
     if depth > MAX_CALL_DEPTH {
         return Err(InterpError::CallDepth);
+    }
+    for i in env.arrays.len()..m.arrays.len() {
+        env.arrays.push(vec![0; m.arrays[i].len as usize]);
     }
     let func = &m.funcs[f.0 as usize];
     let mut values = vec![0i32; func.value_types.len()];
@@ -101,6 +107,40 @@ fn call_at(
                 InstKind::ScoreStore { holder, obj, value } => {
                     let v = read(&values, *value);
                     env.scores.insert((holder.clone(), obj.clone()), v);
+                }
+                InstKind::ArrayLoad {
+                    array,
+                    index,
+                    in_bounds,
+                } => {
+                    let i = read(&values, *index);
+                    let arr = &env.arrays[array.0 as usize];
+                    let value = if i < 0 || i as usize >= arr.len() {
+                        if *in_bounds {
+                            return Err(InterpError::BadBounds);
+                        }
+                        0
+                    } else {
+                        arr[i as usize]
+                    };
+                    write(&mut values, inst.result, value);
+                }
+                InstKind::ArrayStore {
+                    array,
+                    index,
+                    value,
+                    in_bounds,
+                } => {
+                    let i = read(&values, *index);
+                    let v = read(&values, *value);
+                    let arr = &mut env.arrays[array.0 as usize];
+                    if i < 0 || i as usize >= arr.len() {
+                        if *in_bounds {
+                            return Err(InterpError::BadBounds);
+                        }
+                    } else {
+                        arr[i as usize] = v;
+                    }
                 }
                 InstKind::RawCmd(parts) => {
                     let text = render_parts(parts, &values);
@@ -446,6 +486,7 @@ fn rem(a: int, b: int) -> int {
                     term: Terminator::Return(Some(Value(2))),
                 }],
             }],
+            arrays: Vec::new(),
         };
         // Keep value_types aligned with the block param Value(2).
         let mut module = module;
@@ -542,5 +583,58 @@ fn f() -> bool {
         let mut env = Env::new(1_000);
         env.stubs.insert("entity @s".to_string(), false);
         assert_eq!(run_entry(&module, fid, &mut env), Ok(Some(0)));
+    }
+
+    #[test]
+    fn interp_in_bounds_load_out_of_range_is_bad_bounds() {
+        use crate::ir::{Block, Function, Inst, InstKind, Module, Terminator, Value};
+        use scorch_sema::{ArrayId, ArrayInfo, Ty};
+        use scorch_syntax::span::{FileId, Span};
+
+        let span = Span {
+            file: FileId(0),
+            start: 0,
+            end: 0,
+        };
+        let module = Module {
+            funcs: vec![Function {
+                name: "load".to_string(),
+                export: false,
+                tick: false,
+                load: false,
+                ret: Ty::Int,
+                value_types: vec![Ty::Int, Ty::Int],
+                blocks: vec![Block {
+                    params: Vec::new(),
+                    insts: vec![
+                        Inst {
+                            result: Some(Value(0)),
+                            kind: InstKind::Iconst(5),
+                            span,
+                        },
+                        Inst {
+                            result: Some(Value(1)),
+                            kind: InstKind::ArrayLoad {
+                                array: ArrayId(0),
+                                index: Value(0),
+                                in_bounds: true,
+                            },
+                            span,
+                        },
+                    ],
+                    term: Terminator::Return(Some(Value(1))),
+                }],
+            }],
+            arrays: vec![ArrayInfo {
+                name: "a".to_string(),
+                elem: Ty::Int,
+                len: 3,
+            }],
+        };
+        let mut env = Env::new(1_000);
+        assert_eq!(
+            call(&module, FuncId(0), &[], &mut env),
+            Err(InterpError::BadBounds)
+        );
     }
 }
