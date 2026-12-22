@@ -3,8 +3,8 @@ use scorch_ir::verify::verify;
 use scorch_ir::Module;
 
 use crate::{
-    Inline, OptLevel, Pass, Rotate, TailDup, Thread, Unroll, cfg::SimplifyCfg, dce::Dce,
-    fold::Fold, range::mark_in_bounds, sccp::Sccp, simplify::Simplify,
+    Forward, Inline, OptLevel, Pass, Rotate, TailDup, Thread, Unroll, cfg::SimplifyCfg,
+    dce::Dce, fold::Fold, range::mark_in_bounds, sccp::Sccp, simplify::Simplify,
 };
 
 const MAX_ROUNDS: usize = 8;
@@ -44,6 +44,7 @@ pub(crate) fn run(
             Box::new(Thread),
             Box::new(TailDup),
             Box::new(SimplifyCfg),
+            Box::new(Forward),
             Box::new(Dce),
         ],
     };
