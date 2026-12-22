@@ -182,22 +182,77 @@ fn sum_squares(n: int) -> int {
     }
 
     #[test]
-    fn e0203_type_mismatch() {
+    fn e0218_type_mismatch() {
         let srcs = ["fn f() -> int { return true; }"];
         let ds = errors_of(&srcs);
-        let d = code(&ds, "E0203");
+        let d = code(&ds, "E0218");
         assert_eq!(span_text(&srcs, d.primary), "true");
+    }
+
+    #[test]
+    fn e0219_condition_must_be_bool() {
+        let srcs = ["fn f() { if 1 { } while 1 { } }"];
+        let ds = errors_of(&srcs);
+        let bad: Vec<_> = ds.iter().filter(|d| d.code == "E0219").collect();
+        assert_eq!(bad.len(), 2);
+        assert_eq!(span_text(&srcs, bad[0].primary), "1");
+        assert_eq!(span_text(&srcs, bad[1].primary), "1");
+    }
+
+    #[test]
+    fn e0220_operand_types() {
+        let srcs = ["fn f() { let x = 1 + true; for i in true..2 { } }"];
+        let ds = errors_of(&srcs);
+        let bad: Vec<_> = ds.iter().filter(|d| d.code == "E0220").collect();
+        assert_eq!(bad.len(), 2);
+        assert_eq!(span_text(&srcs, bad[0].primary), "true");
+        assert_eq!(span_text(&srcs, bad[1].primary), "true");
+    }
+
+    #[test]
+    fn e0221_unknown_function() {
+        let srcs = ["fn f() { nope(); }"];
+        let ds = errors_of(&srcs);
+        let d = code(&ds, "E0221");
+        assert_eq!(span_text(&srcs, d.primary), "nope");
+    }
+
+    #[test]
+    fn e0222_empty_test_condition() {
+        let srcs = [r#"fn f() { let b = test(""); }"#];
+        let ds = errors_of(&srcs);
+        code(&ds, "E0222");
+    }
+
+    #[test]
+    fn did_you_mean_unknown_name() {
+        let srcs = ["fn f() -> int { let total = 1; return totl; }"];
+        let ds = errors_of(&srcs);
+        let d = code(&ds, "E0201");
+        assert_eq!(d.help.as_deref(), Some("did you mean `total`?"));
+    }
+
+    #[test]
+    fn did_you_mean_unknown_function() {
+        let srcs = [
+            "fn square(x: int) -> int { return x * x; } fn f() -> int { return sqaure(2); }",
+        ];
+        let ds = errors_of(&srcs);
+        let d = code(&ds, "E0221");
+        assert_eq!(d.help.as_deref(), Some("did you mean `square`?"));
     }
 
     #[test]
     fn e0203_conditions_and_bounds() {
         let srcs = ["fn f() { if 1 { } while 1 { } for i in true..2 { } }"];
         let ds = errors_of(&srcs);
-        let bad: Vec<_> = ds.iter().filter(|d| d.code == "E0203").collect();
-        assert_eq!(bad.len(), 3);
-        assert_eq!(span_text(&srcs, bad[0].primary), "1");
-        assert_eq!(span_text(&srcs, bad[1].primary), "1");
-        assert_eq!(span_text(&srcs, bad[2].primary), "true");
+        let conds: Vec<_> = ds.iter().filter(|d| d.code == "E0219").collect();
+        assert_eq!(conds.len(), 2);
+        assert_eq!(span_text(&srcs, conds[0].primary), "1");
+        assert_eq!(span_text(&srcs, conds[1].primary), "1");
+        let bounds: Vec<_> = ds.iter().filter(|d| d.code == "E0220").collect();
+        assert_eq!(bounds.len(), 1);
+        assert_eq!(span_text(&srcs, bounds[0].primary), "true");
     }
 
     #[test]
@@ -208,12 +263,12 @@ fn sum_squares(n: int) -> int {
     }
 
     #[test]
-    fn e0203_return_rules() {
+    fn e0218_return_rules() {
         let srcs = [
             "fn a() -> int { return; } fn b() { return 1; } fn c() -> bool { return 1; }",
         ];
         let ds = errors_of(&srcs);
-        let bad: Vec<_> = ds.iter().filter(|d| d.code == "E0203").collect();
+        let bad: Vec<_> = ds.iter().filter(|d| d.code == "E0218").collect();
         assert_eq!(bad.len(), 3);
     }
 
@@ -304,6 +359,10 @@ fn sum_squares(n: int) -> int {
         let d = code(&ds, "E0209");
         assert_eq!(span_text(&srcs, d.primary), "t");
         assert_eq!(d.message, "tick/load function `t` cannot take parameters");
+        assert_eq!(
+            d.notes,
+            vec!["tick/load functions are called by the game with no arguments".to_string()]
+        );
         let srcs = ["#[load] fn l(a: int) {}"];
         let ds = errors_of(&srcs);
         let d = code(&ds, "E0209");
@@ -414,7 +473,7 @@ fn sum_squares(n: int) -> int {
     }
 
     #[test]
-    fn e0216_empty_test_condition() {
+    fn e0222_empty_test_condition_whitespace() {
         for src in [
             r#"fn f() { let b = test(""); }"#,
             r#"fn f() { let b = test("   "); }"#,
@@ -422,7 +481,7 @@ fn sum_squares(n: int) -> int {
         ] {
             let srcs = [src];
             let ds = errors_of(&srcs);
-            let d = code(&ds, "E0216");
+            let d = code(&ds, "E0222");
             assert!(
                 span_text(&srcs, d.primary).starts_with('"'),
                 "{}",
@@ -452,6 +511,10 @@ fn sum_squares(n: int) -> int {
         let ds = errors_of(&srcs);
         let d = code(&ds, "E0214");
         assert_eq!(span_text(&srcs, d.primary), r#""say a\nsay b""#);
+        assert_eq!(
+            d.help.as_deref(),
+            Some("split the command into several `run` statements")
+        );
         let srcs = [r#"fn f() { let b = test("entity @a\nentity @b"); }"#];
         let ds = errors_of(&srcs);
         let d = code(&ds, "E0214");
@@ -473,6 +536,10 @@ fn sum_squares(n: int) -> int {
         let ds = errors_of(&srcs);
         let d = code(&ds, "E0217");
         assert_eq!(d.message, "interpolated name `b` is not an int");
+        assert_eq!(
+            d.help.as_deref(),
+            Some("only int values can be interpolated")
+        );
         assert_eq!(span_text(&srcs, d.primary), r#""say {b}""#);
         let srcs = [r#"const B: bool = true; fn f() { let t = test("x {B}"); }"#];
         let ds = errors_of(&srcs);
@@ -550,7 +617,7 @@ const WITH_CONST: int = A + 1;
     fn const_declared_type_must_match() {
         let srcs = ["const X: bool = 1;"];
         let ds = errors_of(&srcs);
-        let d = code(&ds, "E0203");
+        let d = code(&ds, "E0218");
         assert_eq!(span_text(&srcs, d.primary), "1");
     }
 

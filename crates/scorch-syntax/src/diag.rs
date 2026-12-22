@@ -10,6 +10,36 @@ pub struct Diagnostic {
     pub message: String,
     pub primary: Span,
     pub labels: Vec<(Span, String)>,
+    pub notes: Vec<String>,
+    pub help: Option<String>,
+}
+
+impl Diagnostic {
+    pub fn new(code: &'static str, message: impl Into<String>, primary: Span) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            primary,
+            labels: Vec::new(),
+            notes: Vec::new(),
+            help: None,
+        }
+    }
+
+    pub fn with_label(mut self, span: Span, message: impl Into<String>) -> Self {
+        self.labels.push((span, message.into()));
+        self
+    }
+
+    pub fn with_note(mut self, note: impl Into<String>) -> Self {
+        self.notes.push(note.into());
+        self
+    }
+
+    pub fn with_help(mut self, help: impl Into<String>) -> Self {
+        self.help = Some(help.into());
+        self
+    }
 }
 
 pub fn render(diags: &[Diagnostic], map: &SourceMap) -> String {
@@ -33,6 +63,12 @@ pub fn render(diags: &[Diagnostic], map: &SourceMap) -> String {
                 Label::new((label_id, label_span.start as usize..label_span.end as usize))
                     .with_message(label_text),
             );
+        }
+        if let Some(help) = &diag.help {
+            report = report.with_help(help.as_str());
+        }
+        for note in &diag.notes {
+            report = report.with_note(note.as_str());
         }
         report
             .with_label(Label::new((id, range)).with_message(&diag.message))

@@ -113,15 +113,14 @@ fn namespace_error(ns: &str) -> String {
     let mut map = SourceMap::default();
     let text = "namespace";
     let file = map.add(PathBuf::from("<namespace>"), text.to_string());
-    let diag = Diagnostic {
-        code: "E0301",
-        message: format!("invalid namespace `{ns}`: must match [a-z0-9_]+"),
-        primary: Span {
+    let diag = Diagnostic::new(
+        "E0301",
+        format!("invalid namespace `{ns}`: must match [a-z0-9_]+"),
+        Span {
             file,
             start: 0,
             end: text.len() as u32,
         },
-        labels: Vec::new(),
-    };
+    );
     render(&[diag], &map)
 }
