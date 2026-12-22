@@ -15,6 +15,7 @@ pub mod simplify;
 pub mod ssa_update;
 pub mod taildup;
 pub mod thread;
+pub mod unroll;
 
 pub use cfg::SimplifyCfg;
 pub use dce::Dce;
@@ -26,6 +27,7 @@ pub use sccp::Sccp;
 pub use simplify::Simplify;
 pub use taildup::TailDup;
 pub use thread::Thread;
+pub use unroll::Unroll;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OptLevel {

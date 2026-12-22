@@ -119,8 +119,8 @@ cargo test -p scorch-cli --test e2e
 - `-O2`: adds inlining, sparse conditional constant propagation, branch
   threading (removes the bool joins `&&` / `||` produce), tail duplication of
   tiny return blocks reached with constants (so `return 1` stores `1` directly)
-  and loop rotation (a small loop header is copied onto the loop entry so
-  constants fold there).
+  loop rotation (a small loop header is copied onto the loop entry so
+  constants fold there) and unrolling of small constant-trip loops.
 
 The optimizing back end (`-O1`/`-O2`) does:
 
@@ -210,7 +210,6 @@ loop rotation) are complete.
 - `$(` inside interpolated text is not escaped.
 - Recursive calls save live values to a storage stack; they cost 4k + 2 commands
   for k saved values per call (see `docs/codegen.md`).
-- Loops with constant trip counts are not unrolled.
 
 ## License
 
