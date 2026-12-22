@@ -211,3 +211,7 @@ loop rotation) are complete.
 - Recursive calls save live values to a storage stack; they cost 4k + 2 commands
   for k saved values per call (see `docs/codegen.md`).
 - Loops with constant trip counts are not unrolled.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
