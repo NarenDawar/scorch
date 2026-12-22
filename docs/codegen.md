@@ -127,6 +127,10 @@ With `O = __<ns>`, an array element is the score `$a.<name>.<i>`.
   unchanged and protected from layout and peephole; the marked-line macro pass
   runs after the first peephole.
 
+### Range facts
+
+At `-O1`/`-O2`, `mark_in_bounds` runs once after the optimization pass loop finishes. Per function it computes an i64 interval for every SSA value (`TOP` whenever an i32 overflow is possible, `(0, 1)` for bools), joins block parameters over incoming edges narrowed by each edge's branch condition, widens moving bounds through the function's `Iconst` thresholds, then runs two intersection narrowing passes. Dominating single-entry conditions and safe `x + c` / `x - c` origins narrow values as well. An `ArrayLoad` or `ArrayStore` index is marked `in_bounds` when its interval at the access block proves `0 <= index < len`; the flag is never cleared.
+
 ## Parallel copies
 
 A jump or branch argument list is a parallel copy: all sources are read before
