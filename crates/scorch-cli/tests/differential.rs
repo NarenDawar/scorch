@@ -12,7 +12,7 @@ use scorch_ir::interp::{Env, InterpError, run_entry};
 use scorch_sema::FuncId;
 use scorch_sim::cmd::{Cmd, Cond, ExecPart, Holder};
 use scorch_sim::machine::Machine;
-use scorch_sim::pack::{Pack, load_pack};
+use scorch_sim::pack::{Pack, load_files, load_pack};
 use scorch_sim::parse::parse_line;
 use scorch_syntax::span::SourceMap;
 
@@ -116,6 +116,7 @@ fn collect_cmd_keys(cmd: &Cmd, keys: &mut BTreeSet<(String, String)>) {
         | Cmd::ReturnFail
         | Cmd::Raw(_)
         | Cmd::FunctionWith { .. }
+        | Cmd::DataCopy { .. }
         | Cmd::DataModify { .. }
         | Cmd::DataRemove { .. }
         | Cmd::DataGet { .. }
@@ -145,13 +146,17 @@ fn check_level(
     map: &SourceMap,
     calls: &[String],
     setup: &Setup,
-    pack_dir: &Path,
+    pack_dir: Option<&Path>,
 ) -> LevelOutcome {
     let mut module = base.clone();
     scorch_opt::optimize(&mut module, level);
     let pack = build_pack(NS, &module, map, level);
-    if let Err(err) = pack.write_to(pack_dir) {
-        return LevelOutcome::Err(format!("write pack: {err}"));
+    for (path, text) in &pack.files {
+        assert!(
+            !text.contains('\u{1}'),
+            "marker survived in {} at {level:?}",
+            path.display()
+        );
     }
 
     let mut env = Env::new(LIMIT);
@@ -189,10 +194,21 @@ fn check_level(
         }
     }
 
-    let loaded = match load_pack(pack_dir) {
-        Ok(pack) => pack,
-        Err(err) => return LevelOutcome::Err(format!("load_pack: {err:?}")),
+    let files = pack.files.iter().map(|(p, text)| (p.as_path(), text.as_str()));
+    let loaded = match load_files(files) {
+        Ok(loaded) => loaded,
+        Err(err) => return LevelOutcome::Err(format!("load_files: {err:?}")),
     };
+    // Random programs skip the disk, which would take most of the run.
+    if let Some(dir) = pack_dir {
+        if let Err(err) = pack.write_to(dir) {
+            return LevelOutcome::Err(format!("write pack: {err}"));
+        }
+        match load_pack(dir) {
+            Ok(from_disk) => assert_eq!(from_disk, loaded, "disk and memory packs differ"),
+            Err(err) => return LevelOutcome::Err(format!("load_pack: {err:?}")),
+        }
+    }
     let internal = format!("__{NS}");
     let mut keys = collect_pack_keys(&loaded);
     for (holder, obj) in env.scores.keys() {
@@ -237,6 +253,22 @@ fn check_level(
         ));
     }
 
+    for (ai, values) in env.arrays.iter().enumerate() {
+        let Some(array) = module.arrays.get(ai) else {
+            continue;
+        };
+        for (i, &expected) in values.iter().enumerate() {
+            let holder = scorch_codegen::Names::element(&array.name, i as i32);
+            let actual = machine.score(&holder, &internal);
+            if actual != Some(expected) {
+                return LevelOutcome::Err(format!(
+                    "array `{}` index {i} differs: interpreter {expected}, simulator {actual:?}",
+                    array.name
+                ));
+            }
+        }
+    }
+
     let interp_raw = filter_raw(&env.raw_log);
     if interp_raw != machine.raw_log {
         return LevelOutcome::Err(format!(
@@ -253,7 +285,7 @@ fn check_all(
     map: &SourceMap,
     calls: &[String],
     setup: &Setup,
-    pack_dir: &Path,
+    pack_dir: Option<&Path>,
     source: Option<&str>,
 ) -> CheckResult {
     for level in LEVELS {
@@ -290,7 +322,7 @@ fn check_source_dir(label: &str, src_dir: &Path, text: &str, pack_dir: &Path) {
         stubs: spec.stubs,
         presets: Vec::new(),
     };
-    check_all(label, &base, &map, &calls, &setup, pack_dir, None);
+    check_all(label, &base, &map, &calls, &setup, Some(pack_dir), None);
 }
 
 #[test]
@@ -369,7 +401,7 @@ fn benchmarks_agree_with_simulator() {
         .filter(|path| path.is_dir())
         .collect();
     dirs.sort();
-    assert_eq!(dirs.len(), 9, "expected 9 benchmarks in {}", bench_root.display());
+    assert_eq!(dirs.len(), 12, "expected 12 benchmarks in {}", bench_root.display());
 
     let calls = vec!["main".to_string()];
     for dir in dirs {
@@ -386,24 +418,27 @@ fn benchmarks_agree_with_simulator() {
             stubs: Vec::new(),
             presets,
         };
-        check_all(&label, &base, &map, &calls, &setup, &pack_dir, None);
+        check_all(&label, &base, &map, &calls, &setup, Some(&pack_dir), None);
     }
 }
 
+fn env_u64(name: &str) -> Option<u64> {
+    std::env::var(name).ok()?.parse().ok()
+}
+
+/// `SCORCH_FUZZ` is the number of seeds, `SCORCH_FUZZ_START` the first one, so a
+/// long run can be split over several processes.
 #[test]
 fn random_programs() {
-    let limit: u64 = std::env::var("SCORCH_FUZZ")
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(300);
+    let limit = env_u64("SCORCH_FUZZ").unwrap_or(300);
+    let start = env_u64("SCORCH_FUZZ_START").unwrap_or(0);
     let tmp = tempfile::tempdir().unwrap();
     let src_dir = tmp.path().join("src");
-    let pack_dir = tmp.path().join("pack");
     fs::create_dir_all(&src_dir).unwrap();
     let calls = vec!["main".to_string()];
     let mut skipped = 0u64;
 
-    for seed in 0..limit {
+    for seed in start..start + limit {
         let text = gen_mod::generate(seed);
         fs::write(src_dir.join("main.sco"), &text).unwrap();
         let (base, map) = match lower_and_check(&src_dir) {
@@ -419,7 +454,7 @@ fn random_programs() {
                 &map,
                 &calls,
                 &Setup::default(),
-                &pack_dir,
+                None,
                 Some(&text)
             ),
             CheckResult::Skipped
@@ -427,5 +462,5 @@ fn random_programs() {
             skipped += 1;
         }
     }
-    eprintln!("random_programs: {limit} seeds, {skipped} skipped");
+    eprintln!("random_programs: {limit} seeds from {start}, {skipped} skipped");
 }

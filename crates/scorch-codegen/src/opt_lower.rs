@@ -7,9 +7,12 @@ use scorch_sema::FuncId;
 use scorch_syntax::span::SourceMap;
 
 use crate::early_copy::early_arg_copies;
+use crate::early_index::early_index;
+use crate::fuse::fuse_loads;
 use crate::isel::{select_block, Ctx};
 use crate::layout::layout_function;
 use crate::liveness::Liveness;
+use crate::macroize;
 use crate::names::Names;
 use crate::peephole;
 use crate::regalloc::{allocate, check_alloc};
@@ -33,15 +36,18 @@ pub(crate) fn lower_module_opt_with_scc(
     let mut consts = BTreeSet::new();
     let mut macro_names = BTreeSet::new();
     let obj = names.objective();
+    let pure = scorch_opt::purity::pure_functions(m);
     for fi in reachable_funcs(m) {
         let f = &m.funcs[fi];
         let mut fc = f.clone();
         early_arg_copies(&mut fc);
+        let fusion = fuse_loads(&mut fc, &m.arrays, &pure);
+        early_index(&mut fc);
         let f = &fc;
         let fid = FuncId(fi as u32);
         let live = Liveness::compute(f);
-        let alloc = allocate(f, &live);
-        if let Err(err) = check_alloc(f, &live, &alloc) {
+        let alloc = allocate(f, &live, &fusion);
+        if let Err(err) = check_alloc(f, &live, &alloc, &fusion) {
             panic!("{}: {err}", f.name);
         }
         let mut entry_lines = Vec::new();
@@ -67,7 +73,9 @@ pub(crate) fn lower_module_opt_with_scc(
                 obj: obj.clone(),
                 consts: &mut consts,
                 live: &live,
+                fusion: &fusion,
                 scc,
+                arrays: &m.arrays,
                 macros: &mut out,
                 macro_next: &mut macro_next,
             };
@@ -100,6 +108,10 @@ pub(crate) fn lower_module_opt_with_scc(
     protected.insert(format!("{ns}:__/load"));
     protected.extend(macro_names);
     peephole::optimize(&mut out, &protected);
+    if !m.arrays.is_empty() {
+        macroize::macroize(&mut out, ns, &obj);
+        peephole::finish(&mut out, &protected);
+    }
     (out, consts)
 }
 
@@ -808,5 +820,200 @@ export fn f() {
             !lines.iter().any(|l| l.contains("run say hi")),
             "{out:?}"
         );
+    }
+
+    fn macro_files(out: &BTreeMap<String, Vec<String>>) -> Vec<&String> {
+        out.keys().filter(|k| k.contains(":__/a")).collect()
+    }
+
+    #[test]
+    fn early_index_brings_later_index_before_first_access() {
+        let (out, _) = lower(
+            r##"
+var a: [int; 4];
+export fn main() -> int {
+    let i = score("#i", "o");
+    let x = a[i];
+    let y = a[i + 1];
+    return x + y;
+}
+"##,
+        );
+        assert_eq!(macro_files(&out).len(), 1, "{out:?}");
+    }
+
+    #[test]
+    fn early_index_keeps_load_index_nested() {
+        let (out, _) = lower(
+            r##"
+var a: [int; 4];
+export fn main() -> int {
+    let i = score("#i", "o");
+    let x = a[i];
+    let y = a[x];
+    return x + y;
+}
+"##,
+        );
+        assert_eq!(macro_files(&out).len(), 2, "{out:?}");
+    }
+
+    #[test]
+    fn swap_uses_one_macro_and_two_index_stores() {
+        let (out, _) = lower(
+            r##"
+var a: [int; 4];
+export fn main() {
+    let i = score("#i", "o");
+    let j = score("#j", "o");
+    let t = a[i];
+    a[i] = a[j];
+    a[j] = t;
+}
+"##,
+        );
+        assert_eq!(macro_files(&out).len(), 1, "{out:?}");
+        let stores = out
+            .values()
+            .flatten()
+            .filter(|l| l.starts_with("execute store result storage d:__ m.v"))
+            .count();
+        assert_eq!(stores, 2, "{out:?}");
+    }
+
+    /// Lines that touch an array element, without the macro `$`.
+    fn element_lines(src: &str) -> Vec<String> {
+        let (out, _) = lower(src);
+        out.values()
+            .flatten()
+            .filter(|l| l.contains("$a."))
+            .map(|l| l.strip_prefix('$').unwrap_or(l).to_string())
+            .collect()
+    }
+
+    #[test]
+    fn fuse_sum_reads_element_directly() {
+        let lines = element_lines(
+            r##"
+var a: [int; 32];
+export fn main() {
+    var s = 0;
+    for k in 0..32 { s += a[k]; }
+    score("#s", "o") = s;
+}
+"##,
+        );
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains(" += $a.a.$(v0) __d"), "{lines:?}");
+    }
+
+    #[test]
+    fn fuse_counter_updates_element_in_place() {
+        let src = |index: &str| {
+            format!(
+                r##"
+var c: [int; 8];
+export fn main() {{
+    let v = score("#v", "o");
+    c[{index}] += 1;
+}}
+"##
+            )
+        };
+        assert_eq!(
+            element_lines(&src("v % 8")),
+            vec!["scoreboard players add $a.c.$(v0) __d 1".to_string()]
+        );
+        assert_eq!(
+            element_lines(&src("v")),
+            vec![
+                "execute if score $f0.r0 __d matches 0..7 run scoreboard players add $a.c.$(v0) __d 1"
+                    .to_string()
+            ]
+        );
+        assert_eq!(
+            element_lines(&src("3")),
+            vec!["scoreboard players add $a.c.3 __d 1".to_string()]
+        );
+    }
+
+    #[test]
+    fn fuse_compare_needs_proven_indexes() {
+        let src = |guard: &str| {
+            format!(
+                r##"
+var a: [int; 8];
+export fn main() {{
+    let j = score("#j", "o");
+    {guard}
+    if a[j] > a[j + 1] {{ run "say x"; }}
+}}
+"##
+            )
+        };
+        let proven = element_lines(&src("if j < 0 || j >= 7 { return; }"));
+        assert_eq!(proven.len(), 1, "{proven:?}");
+        assert!(
+            proven[0].starts_with("execute if score $a.a.$(v0) __d > $a.a.$(v1) __d run "),
+            "{proven:?}"
+        );
+        let unproven = element_lines(&src(""));
+        assert_eq!(unproven.len(), 2, "{unproven:?}");
+        assert!(
+            unproven.iter().all(|l| l.starts_with("scoreboard players operation $f0.r")),
+            "{unproven:?}"
+        );
+    }
+
+    #[test]
+    fn fuse_flag_and_element_copy() {
+        let flag = element_lines(
+            r##"
+var flag: [bool; 8];
+export fn main() {
+    let i = score("#i", "o") % 8;
+    if flag[i] { run "say x"; }
+}
+"##,
+        );
+        assert_eq!(flag.len(), 1, "{flag:?}");
+        assert!(flag[0].starts_with("execute if score $a.flag.$(v0) __d matches 1 run "));
+        let copy = element_lines(
+            r##"
+var a: [int; 8];
+var b: [int; 8];
+export fn main() {
+    let i = score("#i", "o") % 8;
+    let j = score("#j", "o") % 8;
+    b[j] = a[i];
+}
+"##,
+        );
+        assert_eq!(copy.len(), 1, "{copy:?}");
+        assert!(copy[0].starts_with("scoreboard players operation $a.b.$("), "{copy:?}");
+        assert!(copy[0].contains(" = $a.a.$("), "{copy:?}");
+    }
+
+    #[test]
+    fn fuse_stops_at_possible_changes() {
+        for between in ["a[j] = 1;", "run \"say x\";", "poke();"] {
+            let lines = element_lines(&format!(
+                r##"
+var a: [int; 8];
+export fn poke() {{ a[score("#p", "o") % 8] = 2; run "say p"; }}
+export fn main() {{
+    let i = score("#i", "o") % 8;
+    let j = score("#j", "o") % 8;
+    let x = a[i];
+    {between}
+    score("#x", "o") = x;
+}}
+"##
+            ));
+            assert!(
+                !lines.iter().any(|l| l.starts_with("scoreboard players operation #x o")),
+                "{between}: {lines:?}"
+            );
+        }
     }
 }

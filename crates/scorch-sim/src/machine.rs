@@ -388,6 +388,28 @@ impl Machine {
                 result.map_err(SimError::Storage)?;
                 self.finish_command(st, (true, 1))?;
             }
+            Cmd::DataCopy {
+                storage,
+                path,
+                from_storage,
+                from_path,
+            } => {
+                self.charge(st, cost)?;
+                let source = self
+                    .storage
+                    .get(&from_storage)
+                    .and_then(|root| nbt::get(root, &from_path).ok())
+                    .cloned();
+                let copied = source.is_some();
+                if let Some(value) = source {
+                    let root = self
+                        .storage
+                        .entry(storage)
+                        .or_insert_with(|| Nbt::Compound(BTreeMap::new()));
+                    nbt::set(root, &path, value).map_err(SimError::Storage)?;
+                }
+                self.finish_command(st, (copied, i32::from(copied)))?;
+            }
             Cmd::DataRemove { storage, path } => {
                 self.charge(st, cost)?;
                 let removed = match self.storage.get_mut(&storage) {
@@ -1135,6 +1157,54 @@ mod tests {
         let stats = m.call("t:main").unwrap();
         assert_eq!(m.score("$r", "t"), Some(0));
         assert_eq!(stats.commands - 1, 3);
+    }
+
+    #[test]
+    fn macro_dollar_in_holder_name() {
+        let mut m = machine(&[
+            ("t:main", "function t:mac with storage t:__ m"),
+            (
+                "t:mac",
+                "$scoreboard players operation $d t = $a.x.$(v0) t",
+            ),
+        ]);
+        m.set_score("$a.x.3", "t", 42);
+        m.storage.insert(
+            "t:__".into(),
+            Nbt::Compound(BTreeMap::from([(
+                "m".to_string(),
+                Nbt::Compound(BTreeMap::from([("v0".to_string(), Nbt::Int(3))])),
+            )])),
+        );
+        m.call("t:main").unwrap();
+        assert_eq!(m.score("$d", "t"), Some(42));
+    }
+
+    #[test]
+    fn data_copy_between_paths() {
+        let mut m = machine(&[(
+            "d:main",
+            "scoreboard objectives add o dummy\n\
+             data modify storage d:s m set value {q:7}\n\
+             data modify storage d:s m.p set from storage d:s m.q\n\
+             execute store result score $p o run data get storage d:s m.p",
+        )]);
+        assert_eq!(m.call("d:main").unwrap().commands, 6);
+        assert_eq!(m.score("$p", "o"), Some(7));
+    }
+
+    #[test]
+    fn add_zero_creates_and_keeps() {
+        let mut m = machine(&[(
+            "d:main",
+            "scoreboard objectives add o dummy\n\
+             scoreboard players add $a o 0\n\
+             scoreboard players set $b o 5\n\
+             scoreboard players add $b o 0",
+        )]);
+        m.call("d:main").unwrap();
+        assert_eq!(m.score("$a", "o"), Some(0));
+        assert_eq!(m.score("$b", "o"), Some(5));
     }
 
     #[test]

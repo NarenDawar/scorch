@@ -93,6 +93,14 @@ fn setup_pack(program: &Path, tmp: &Path, level: OptLevel) -> Result<PathBuf, St
         .ok_or_else(|| format!("program has no file name: {}", program.display()))?;
     fs::copy(program, src.join(name)).map_err(|err| err.to_string())?;
     let (pack, _) = compile_dir(&src, "t", level)?;
+    for (path, text) in &pack.files {
+        assert!(
+            !text.contains('\u{1}'),
+            "{}: marker survived in {} at {level:?}",
+            program.display(),
+            path.display()
+        );
+    }
     let pack_dir = tmp.join("pack");
     pack.write_to(&pack_dir).map_err(|err| err.to_string())?;
     Ok(pack_dir)
@@ -219,6 +227,93 @@ fn programs() {
 }
 
 #[test]
+fn array_hidden_write() {
+    let source = r##"
+#[load]
+fn init() {
+    run "scoreboard objectives add res dummy";
+}
+
+var a: [int; 4];
+
+export fn main() {
+    a[0] = 5;
+    let x = a[0];
+    run "function t:bump";
+    let y = a[0];
+    score("#x", "res") = x;
+    score("#y", "res") = y;
+}
+
+export fn bump() {
+    a[0] += 1;
+}
+"##;
+    for level in LEVELS {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("main.sco"), source).unwrap();
+        let (pack, _) = compile_dir(&src, "t", level).expect("hidden write compiles");
+        for (path, text) in &pack.files {
+            assert!(!text.contains('\u{1}'), "{}", path.display());
+        }
+        let pack_dir = tmp.path().join("pack");
+        pack.write_to(&pack_dir).unwrap();
+        let loaded = load_pack(&pack_dir).unwrap();
+        let mut machine = Machine::new(loaded);
+        machine.chain_limit = CHAIN_LIMIT;
+        machine.run_tag("minecraft:load").expect("load tag");
+        machine.call("t:main").expect("main");
+        assert_eq!(machine.score("#x", "res"), Some(5), "{level:?}");
+        assert_eq!(machine.score("#y", "res"), Some(6), "{level:?}");
+        assert_eq!(machine.score("$a.a.0", "__t"), Some(6), "{level:?}");
+    }
+}
+
+#[test]
+fn loop_array_command_count() {
+    let source = r##"
+var a: [int; 8];
+
+export fn main() {
+    let n = score("#n", "res");
+    var s = 0;
+    for k in 0..n { s += a[k]; }
+    score("#s", "res") = s;
+}
+"##;
+    let mut counts = Vec::new();
+    for n in 0..=3 {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("main.sco"), source).unwrap();
+        let (pack, _) = compile_dir(&src, "t", OptLevel::O2).expect("loop compiles");
+        for (path, text) in &pack.files {
+            assert!(!text.contains('\u{1}'), "{}", path.display());
+        }
+        let pack_dir = tmp.path().join("pack");
+        pack.write_to(&pack_dir).unwrap();
+        let loaded = load_pack(&pack_dir).unwrap();
+        let mut machine = Machine::new(loaded);
+        machine.chain_limit = CHAIN_LIMIT;
+        machine.run_tag("minecraft:load").expect("load tag");
+        machine.set_score("#n", "res", n);
+        let stats = machine.call("t:main").expect("main");
+        assert_eq!(machine.score("#s", "res"), Some(0));
+        counts.push(stats.commands);
+    }
+    // With n = 0 no iteration runs, so main costs 6 commands (1 for the call
+    // itself, 3 setup lines, 1 failing entry test, 1 exit store). Each iteration
+    // costs 6: 2 to store the index into macro storage, 1 for the loop test, 1 for
+    // the macro call, and 2 macro-body lines (add the element to the sum, increment
+    // the index). A loop that runs at all also costs 3 once: the entry's jump to
+    // the loop and the index stored before the last, failing test.
+    assert_eq!(counts, vec![6, 15, 21, 27], "n = 0..=3");
+}
+
+#[test]
 fn example_sum_squares() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
@@ -228,6 +323,9 @@ fn example_sum_squares() {
     let mut counts = Vec::new();
     for level in LEVELS {
         let (pack, _) = compile_dir(&src, "t", level).expect("sum_squares compiles");
+        for (path, text) in &pack.files {
+            assert!(!text.contains('\u{1}'), "{}", path.display());
+        }
         let tmp = tempfile::tempdir().unwrap();
         let pack_dir = tmp.path().join("pack");
         pack.write_to(&pack_dir).unwrap();

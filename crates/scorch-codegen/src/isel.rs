@@ -4,11 +4,13 @@ use scorch_ir::callgraph::is_recursive_call;
 use scorch_ir::ir::{
     BinOp, BlockCall, BlockId, CmpOp, Function, Inst, InstKind, Terminator, Value,
 };
-use scorch_sema::FuncId;
+use scorch_sema::{ArrayId, ArrayInfo, FuncId};
 use scorch_syntax::span::{SourceMap, Span};
 
+use crate::fuse::Fusion;
 use crate::liveness::Liveness;
 use crate::lower::{emit_parallel_copy, emit_restore, emit_save};
+use crate::macroize::marked_element;
 use crate::macros::{self, MacroCall, RawText};
 use crate::names::Names;
 use crate::regalloc::{fuses_into_branch, Alloc};
@@ -21,7 +23,9 @@ pub struct Ctx<'a> {
     pub obj: String,
     pub consts: &'a mut BTreeSet<i32>,
     pub live: &'a Liveness,
+    pub fusion: &'a Fusion,
     pub scc: &'a [Option<usize>],
+    pub arrays: &'a [ArrayInfo],
     pub macros: &'a mut BTreeMap<String, Vec<String>>,
     pub macro_next: &'a mut u32,
 }
@@ -60,6 +64,55 @@ fn reg(cx: &Ctx, v: Value) -> String {
             "instruction selection: v{} in {} has no register (compiler bug)",
             v.0, cx.f.name
         ),
+    }
+}
+
+struct ElementText {
+    holder: String,
+    /// `execute if ... run ` before a command that writes the element, or empty.
+    guard: String,
+}
+
+/// `None` for a constant index out of range.
+fn element(
+    cx: &Ctx,
+    consts: &BTreeMap<Value, i32>,
+    array: ArrayId,
+    index: Value,
+    in_bounds: bool,
+) -> Option<ElementText> {
+    let info = &cx.arrays[array.0 as usize];
+    if let Some(&c) = consts.get(&index) {
+        return (c >= 0 && (c as u32) < info.len).then(|| ElementText {
+            holder: Names::element(&info.name, c),
+            guard: String::new(),
+        });
+    }
+    let index = reg(cx, index);
+    let guard = if in_bounds {
+        String::new()
+    } else {
+        format!(
+            "execute if score {index} {} matches 0..{} run ",
+            cx.obj,
+            info.len - 1
+        )
+    };
+    Some(ElementText {
+        holder: marked_element(&info.name, &index),
+        guard,
+    })
+}
+
+/// The holder to read `v` from: its register, or the array element for a fused load.
+fn operand(cx: &Ctx, consts: &BTreeMap<Value, i32>, v: Value) -> String {
+    match cx.fusion.load(v) {
+        Some(e) => {
+            element(cx, consts, e.array, e.index, e.proven)
+                .expect("fused loads are never out of range by a constant")
+                .holder
+        }
+        None => reg(cx, v),
     }
 }
 
@@ -106,6 +159,37 @@ pub fn select_block(cx: &mut Ctx, b: BlockId, map: &SourceMap) -> SelBlock {
     SelBlock { body, term }
 }
 
+/// The command for `<dest> op= b`, or `None` when it changes nothing.
+fn update_line(
+    cx: &mut Ctx,
+    consts: &BTreeMap<Value, i32>,
+    op: BinOp,
+    dest: &str,
+    b: Value,
+) -> Option<String> {
+    let obj = cx.obj.clone();
+    let source = match consts.get(&b) {
+        Some(0) if matches!(op, BinOp::Add | BinOp::Sub) => return None,
+        Some(&c) if matches!(op, BinOp::Add | BinOp::Sub) && c != i32::MIN => {
+            let verb = if (op == BinOp::Add) == (c > 0) {
+                "add"
+            } else {
+                "remove"
+            };
+            return Some(format!("scoreboard players {verb} {dest} {obj} {}", c.abs()));
+        }
+        Some(&c) => {
+            cx.consts.insert(c);
+            Names::const_holder(c)
+        }
+        None => operand(cx, consts, b),
+    };
+    Some(format!(
+        "scoreboard players operation {dest} {obj} {} {source} {obj}",
+        bin_op(op)
+    ))
+}
+
 fn select_inst(
     cx: &mut Ctx,
     consts: &BTreeMap<Value, i32>,
@@ -128,6 +212,14 @@ fn select_inst(
             let Some(d) = inst.result else {
                 return;
             };
+            if let Some(e) = cx.fusion.in_place(d) {
+                let elem = element(cx, consts, e.array, e.index, e.proven)
+                    .expect("in-place updates are never out of range by a constant");
+                if let Some(line) = update_line(cx, consts, *op, &elem.holder, *bv) {
+                    out.push(format!("{}{line}", elem.guard));
+                }
+                return;
+            }
             let mut a = *a;
             let mut b = *bv;
             let commutative =
@@ -150,50 +242,7 @@ fn select_inst(
             if rd != ra {
                 out.push(copy_line(&rd, &obj, &ra));
             }
-            if let Some(&c) = consts.get(&b) {
-                match op {
-                    BinOp::Add => {
-                        if c > 0 {
-                            out.push(format!("scoreboard players add {rd} {obj} {c}"));
-                        } else if c < 0 && c != i32::MIN {
-                            out.push(format!("scoreboard players remove {rd} {obj} {}", -c));
-                        } else if c == i32::MIN {
-                            let holder = Names::const_holder(c);
-                            cx.consts.insert(c);
-                            out.push(format!(
-                                "scoreboard players operation {rd} {obj} += {holder} {obj}"
-                            ));
-                        }
-                    }
-                    BinOp::Sub => {
-                        if c > 0 {
-                            out.push(format!("scoreboard players remove {rd} {obj} {c}"));
-                        } else if c < 0 && c != i32::MIN {
-                            out.push(format!("scoreboard players add {rd} {obj} {}", -c));
-                        } else if c == i32::MIN {
-                            let holder = Names::const_holder(c);
-                            cx.consts.insert(c);
-                            out.push(format!(
-                                "scoreboard players operation {rd} {obj} -= {holder} {obj}"
-                            ));
-                        }
-                    }
-                    _ => {
-                        let holder = Names::const_holder(c);
-                        cx.consts.insert(c);
-                        out.push(format!(
-                            "scoreboard players operation {rd} {obj} {} {holder} {obj}",
-                            bin_op(*op)
-                        ));
-                    }
-                }
-            } else {
-                let rb = reg(cx, b);
-                out.push(format!(
-                    "scoreboard players operation {rd} {obj} {} {rb} {obj}",
-                    bin_op(*op)
-                ));
-            }
+            out.extend(update_line(cx, consts, *op, &rd, b));
         }
         InstKind::Neg(a) => {
             if let Some(d) = inst.result {
@@ -221,7 +270,7 @@ fn select_inst(
             }
             if let Some(d) = inst.result {
                 let rd = reg(cx, d);
-                let ra = reg(cx, *a);
+                let ra = operand(cx, consts, *a);
                 out.push(format!(
                     "execute store success score {rd} {obj} if score {ra} {obj} matches 0"
                 ));
@@ -342,11 +391,47 @@ fn select_inst(
             if let Some(&c) = consts.get(value) {
                 out.push(format!("scoreboard players set {holder} {target} {c}"));
             } else {
-                let rv = reg(cx, *value);
+                let rv = operand(cx, consts, *value);
                 out.push(format!(
                     "scoreboard players operation {holder} {target} = {rv} {obj}"
                 ));
             }
+        }
+        InstKind::ArrayLoad {
+            array,
+            index,
+            in_bounds,
+        } => {
+            let Some(d) = inst.result else {
+                return;
+            };
+            if reg_opt(cx, d).is_none() {
+                return;
+            }
+            let rd = reg(cx, d);
+            match element(cx, consts, *array, *index, *in_bounds) {
+                Some(elem) => out.push(copy_line(&rd, &obj, &elem.holder)),
+                None => out.push(format!("scoreboard players set {rd} {obj} 0")),
+            }
+        }
+        InstKind::ArrayStore {
+            array,
+            index,
+            value,
+            in_bounds,
+        } => {
+            if cx.fusion.in_place(*value).is_some() {
+                return;
+            }
+            let Some(elem) = element(cx, consts, *array, *index, *in_bounds) else {
+                return;
+            };
+            let line = if let Some(&c) = consts.get(value) {
+                format!("scoreboard players set {} {obj} {c}", elem.holder)
+            } else {
+                copy_line(&elem.holder, &obj, &operand(cx, consts, *value))
+            };
+            out.push(format!("{}{line}", elem.guard));
         }
         InstKind::RawCmd(parts) => match macros::resolve_raw(parts, consts) {
             RawText::Plain(text) => out.push(text),
@@ -403,7 +488,7 @@ fn cmp_cond(
             _ => false,
         };
         if overflow {
-            let ra = reg(cx, a);
+            let ra = operand(cx, consts, a);
             let holder = Names::const_holder(c);
             cx.consts.insert(c);
             let sym = match op {
@@ -413,7 +498,7 @@ fn cmp_cond(
             };
             return format!("if score {ra} {obj} {sym} {holder} {obj}");
         }
-        let ra = reg(cx, a);
+        let ra = operand(cx, consts, a);
         return match op {
             CmpOp::Lt => format!("if score {ra} {obj} matches ..{}", c - 1),
             CmpOp::Le => format!("if score {ra} {obj} matches ..{c}"),
@@ -423,8 +508,8 @@ fn cmp_cond(
             CmpOp::Ne => format!("unless score {ra} {obj} matches {c}"),
         };
     }
-    let ra = reg(cx, a);
-    let rb = reg(cx, b);
+    let ra = operand(cx, consts, a);
+    let rb = operand(cx, consts, b);
     match op {
         CmpOp::Ne => format!("unless score {ra} {obj} = {rb} {obj}"),
         CmpOp::Eq => format!("if score {ra} {obj} = {rb} {obj}"),
@@ -451,7 +536,7 @@ fn condition_for_value(
         match &inst.kind {
             InstKind::Cmp(op, a, bv) => return cmp_cond(cx, consts, *op, *a, *bv),
             InstKind::Not(a) => {
-                let ra = reg(cx, *a);
+                let ra = operand(cx, consts, *a);
                 let obj = cx.obj.clone();
                 return format!("if score {ra} {obj} matches 0");
             }
@@ -463,7 +548,7 @@ fn condition_for_value(
             _ => {}
         }
     }
-    let rv = reg(cx, v);
+    let rv = operand(cx, consts, v);
     let obj = cx.obj.clone();
     format!("if score {rv} {obj} matches 1")
 }

@@ -154,6 +154,26 @@ fn remap_inst(inst: &Inst, base: u32) -> Inst {
             obj: obj.clone(),
             value: map_value(*value, base),
         },
+        InstKind::ArrayLoad {
+            array,
+            index,
+            in_bounds,
+        } => InstKind::ArrayLoad {
+            array: *array,
+            index: map_value(*index, base),
+            in_bounds: *in_bounds,
+        },
+        InstKind::ArrayStore {
+            array,
+            index,
+            value,
+            in_bounds,
+        } => InstKind::ArrayStore {
+            array: *array,
+            index: map_value(*index, base),
+            value: map_value(*value, base),
+            in_bounds: *in_bounds,
+        },
         InstKind::RawCmd(parts) => InstKind::RawCmd(remap_parts(parts, base)),
         InstKind::RawTest(parts) => InstKind::RawTest(remap_parts(parts, base)),
     };

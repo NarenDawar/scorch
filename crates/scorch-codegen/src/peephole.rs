@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::macroize::has_marker;
+
 const MAX_ROUNDS: usize = 32;
 
 pub fn optimize(files: &mut BTreeMap<String, Vec<String>>, protected: &BTreeSet<String>) {
@@ -12,13 +14,103 @@ pub fn optimize(files: &mut BTreeMap<String, Vec<String>>, protected: &BTreeSet<
     }
 }
 
+pub fn finish(files: &mut BTreeMap<String, Vec<String>>, protected: &BTreeSet<String>) {
+    for _ in 0..MAX_ROUNDS {
+        let before = files.clone();
+        tail_paste(files, true);
+        forward_calls(files);
+        delete_unreferenced(files, protected);
+        if *files == before {
+            break;
+        }
+    }
+    store_before_loop_test(files, protected);
+    delete_unreferenced(files, protected);
+}
+
+/// The function names a line calls.
+fn callees(line: &str) -> impl Iterator<Item = &str> {
+    let command = if is_command(line) { line } else { "" };
+    let mut tokens = command.split_whitespace();
+    std::iter::from_fn(move || {
+        tokens.by_ref().find(|&t| t == "function")?;
+        tokens.next()
+    })
+}
+
+/// A loop over an array ends with `execute C run return run function H`, where `H`
+/// only stores the index and calls the loop body macro. Storing before the test and
+/// calling the macro directly saves the call of `H` in every iteration. It wastes
+/// the store when the loop ends, so this is only done for jumps back to a macro that
+/// is still running, and only for a single index.
+fn store_before_loop_test(
+    files: &mut BTreeMap<String, Vec<String>>,
+    protected: &BTreeSet<String>,
+) {
+    const JUMP: &str = " run return run function ";
+    let mut edits: Vec<(String, usize, String, String)> = Vec::new();
+    let mut seen = BTreeSet::new();
+    for root in protected {
+        // Depth-first over calls; `path` holds the files being visited.
+        let mut path: Vec<(String, Vec<String>)> = Vec::new();
+        let mut next = Some(root.clone());
+        loop {
+            if let Some(name) = next.take()
+                && let Some(lines) = files.get(&name)
+                && seen.insert(name.clone())
+            {
+                let mut calls: Vec<String> = lines
+                    .iter()
+                    .flat_map(|line| callees(line))
+                    .map(str::to_string)
+                    .collect();
+                calls.reverse();
+                path.push((name.clone(), calls));
+                for (i, line) in lines.iter().enumerate() {
+                    let Some((test, header)) = line.split_once(JUMP) else {
+                        continue;
+                    };
+                    let body: Vec<&String> = files
+                        .get(header)
+                        .into_iter()
+                        .flatten()
+                        .filter(|l| is_command(l))
+                        .collect();
+                    if let [store, call] = body[..]
+                        && store.starts_with("execute store result storage ")
+                        && call.starts_with("function ")
+                        && call.contains(" with storage ")
+                        && callees(call).all(|g| path.iter().any(|(p, _)| p == g))
+                    {
+                        let jump = format!("{test} run return run {call}");
+                        edits.push((name.clone(), i, store.clone(), jump));
+                    }
+                }
+            }
+            let Some((_, calls)) = path.last_mut() else {
+                break;
+            };
+            next = calls.pop();
+            if next.is_none() {
+                path.pop();
+            }
+        }
+    }
+    edits.sort_by(|a, b| b.1.cmp(&a.1));
+    for (name, i, store, jump) in edits {
+        let lines = files.get_mut(&name).expect("edited file exists");
+        lines[i] = jump;
+        lines.insert(i, store);
+    }
+}
+
 fn round(files: &mut BTreeMap<String, Vec<String>>, protected: &BTreeSet<String>) {
     for lines in files.values_mut() {
         lines.retain(|line| !is_self_copy(line));
     }
     frame_reuse(files);
     inline_return_targets(files);
-    tail_paste(files);
+    tail_paste(files, false);
     commutative_swaps(files);
     swap_then_ops(files);
     forward_calls(files);
@@ -163,7 +255,7 @@ fn exact_function_call(line: &str) -> Option<&str> {
     Some(target)
 }
 
-fn tail_paste(files: &mut BTreeMap<String, Vec<String>>) {
+fn tail_paste(files: &mut BTreeMap<String, Vec<String>>, allow_storage: bool) {
     let keys: Vec<String> = files.keys().cloned().collect();
     for name in keys {
         let Some(lines) = files.get(&name) else {
@@ -183,7 +275,9 @@ fn tail_paste(files: &mut BTreeMap<String, Vec<String>>) {
         };
         if target_lines.iter().any(|line| {
             let trimmed = line.trim();
-            trimmed.starts_with('$') || trimmed.contains(" with storage ")
+            trimmed.starts_with('$')
+                || (!allow_storage && trimmed.contains(" with storage "))
+                || has_marker(line)
         }) {
             continue;
         }
@@ -266,6 +360,13 @@ fn commutative_swap_at(lines: &[String], i: usize) -> Option<(usize, [String; 3]
             if swap[0] != copy(first, second) || swap[1] != copy(second, t) {
                 return None;
             }
+            if lines
+                .get(i..=s + 2)?
+                .iter()
+                .any(|line| has_marker(line))
+            {
+                return None;
+            }
             return Some((
                 s,
                 [
@@ -334,6 +435,13 @@ fn swap_then_op_at(lines: &[String], i: usize) -> Option<([usize; 4], [String; 3
     let copy = |dst: &str, from: &str| {
         format!("scoreboard players operation {dst} {obj} = {from} {obj}")
     };
+    if lines
+        .get(i..=i3)?
+        .iter()
+        .any(|line| has_marker(line))
+    {
+        return None;
+    }
     Some((
         [i, i1, i2, i3],
         [
@@ -455,6 +563,46 @@ mod tests {
 
     fn file(lines: &[&str]) -> Vec<String> {
         lines.iter().map(|line| line.to_string()).collect()
+    }
+
+    #[test]
+    fn index_is_stored_before_the_loop_test() {
+        let store = "execute store result storage d:__ m.v0 int 1 run scoreboard players get $i __d";
+        let call = "function d:body with storage d:__ m";
+        let test = "execute if score $i __d matches ..9";
+        let mut files = BTreeMap::new();
+        files.insert("d:main".to_string(), file(&[store, call]));
+        files.insert(
+            "d:body".to_string(),
+            file(&[
+                "$scoreboard players add $a.x.$(v0) __d 1",
+                "scoreboard players add $i __d 1",
+                &format!("{test} run return run function d:head"),
+                "say done",
+            ]),
+        );
+        files.insert("d:head".to_string(), file(&["# main.sco:3", store, call]));
+        // A jump forward to a macro that is not running yet stays as it is.
+        let forward = format!("{test} run return run function d:head2");
+        files.insert("d:other".to_string(), file(&[&forward]));
+        let call2 = "function d:body2 with storage d:__ m";
+        files.insert("d:head2".to_string(), file(&[store, call2]));
+        files.insert("d:body2".to_string(), file(&["$say $(v0)"]));
+        let protected = ["d:main", "d:other"].map(str::to_string).into();
+        store_before_loop_test(&mut files, &protected);
+        delete_unreferenced(&mut files, &protected);
+        assert_eq!(
+            files["d:body"],
+            file(&[
+                "$scoreboard players add $a.x.$(v0) __d 1",
+                "scoreboard players add $i __d 1",
+                store,
+                &format!("{test} run return run {call}"),
+                "say done",
+            ])
+        );
+        assert!(!files.contains_key("d:head"));
+        assert_eq!(files["d:other"], file(&[&forward]));
     }
 
     #[test]

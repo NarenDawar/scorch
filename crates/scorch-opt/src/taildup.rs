@@ -136,6 +136,26 @@ fn map_kind(kind: &InstKind, map: &HashMap<Value, Value>) -> InstKind {
             obj: obj.clone(),
             value: map_value(map, *value),
         },
+        InstKind::ArrayLoad {
+            array,
+            index,
+            in_bounds,
+        } => InstKind::ArrayLoad {
+            array: *array,
+            index: map_value(map, *index),
+            in_bounds: *in_bounds,
+        },
+        InstKind::ArrayStore {
+            array,
+            index,
+            value,
+            in_bounds,
+        } => InstKind::ArrayStore {
+            array: *array,
+            index: map_value(map, *index),
+            value: map_value(map, *value),
+            in_bounds: *in_bounds,
+        },
         InstKind::RawCmd(parts) => InstKind::RawCmd(map_parts(parts, map)),
         InstKind::RawTest(parts) => InstKind::RawTest(map_parts(parts, map)),
     }
@@ -351,6 +371,7 @@ fn is_prime(n: int) -> int {
                     },
                 ],
             }],
+            arrays: Vec::new(),
         }
     }
 
@@ -413,6 +434,7 @@ fn is_prime(n: int) -> int {
                     },
                 ],
             }],
+            arrays: Vec::new(),
         }
     }
 

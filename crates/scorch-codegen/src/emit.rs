@@ -38,23 +38,27 @@ pub fn build_pack(
 
     let scc = scc_ids(m);
     let has_recursion = module_has_recursive_call(m, &scc);
-    let (lowered, mut load_text) = match level {
-        OptLevel::O0 => {
-            let lowered = lower_module_with_scc(m, &names, map, &scc);
-            let load = format!("scoreboard objectives add {obj} dummy\n");
-            (lowered, load)
+    let mut load_text = format!("scoreboard objectives add {obj} dummy\n");
+    for array in &m.arrays {
+        for index in 0..array.len {
+            load_text.push_str(&format!(
+                "scoreboard players add {} {obj} 0\n",
+                Names::element(&array.name, index as i32)
+            ));
         }
+    }
+    let lowered = match level {
+        OptLevel::O0 => lower_module_with_scc(m, &names, map, &scc),
         OptLevel::O1 | OptLevel::O2 => {
             let (lowered, consts) =
                 lower_module_opt_with_scc(m, &names, map, &scc);
-            let mut load = format!("scoreboard objectives add {obj} dummy\n");
             for c in consts {
-                load.push_str(&format!(
+                load_text.push_str(&format!(
                     "scoreboard players set {} {obj} {c}\n",
                     Names::const_holder(c)
                 ));
             }
-            (lowered, load)
+            lowered
         }
     };
     if has_recursion {

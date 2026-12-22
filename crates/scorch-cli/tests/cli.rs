@@ -244,11 +244,18 @@ fn collect_mcfunction(dir: &Path, out: &mut Vec<String>) {
 #[test]
 fn build_default_is_o2() {
     let tmp = tempfile::tempdir().unwrap();
-    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let example = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..")
         .join("examples")
         .join("sum_squares");
+    let text = fs::read_to_string(example.join("main.sco")).expect("example source");
+    let text = text.replace(
+        "sum_squares(10)",
+        "sum_squares(score(\"#n\", \"test\"))",
+    );
+    let src = tmp.path().join("sum_squares");
+    write_src(&src, "main.sco", &text);
     let out = tmp.path().join("pack");
     let output = scorch()
         .arg("build")
@@ -343,7 +350,7 @@ fn bench_all_outputs_match() {
         .join("..")
         .join("bench");
     let rows = scorch_cli::bench::run_bench(&dir).expect("benchmarks pass");
-    assert_eq!(rows.len(), 9, "expected 9 benchmarks");
+    assert_eq!(rows.len(), 12, "expected 12 benchmarks");
     for row in &rows {
         assert!(
             row.o2 < row.o0,

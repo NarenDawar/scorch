@@ -90,6 +90,19 @@ fn replace_uses_in_block(block: &mut Block, old: Value, new: Value) {
                     *value = new;
                 }
             }
+            InstKind::ArrayLoad { index, .. } => {
+                if *index == old {
+                    *index = new;
+                }
+            }
+            InstKind::ArrayStore { index, value, .. } => {
+                if *index == old {
+                    *index = new;
+                }
+                if *value == old {
+                    *value = new;
+                }
+            }
         }
     }
 }

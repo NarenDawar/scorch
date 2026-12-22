@@ -250,6 +250,19 @@ fn parse_data(line: &str, toks: &[Tok<'_>]) -> Result<Cmd, ParseError> {
         .text;
     match action {
         "modify" => {
+            if toks.len() == 10
+                && toks[2].text == "storage"
+                && toks[5].text == "set"
+                && toks[6].text == "from"
+                && toks[7].text == "storage"
+            {
+                return Ok(Cmd::DataCopy {
+                    storage: toks[3].text.to_string(),
+                    path: parse_path_token(toks[4].text)?,
+                    from_storage: toks[8].text.to_string(),
+                    from_path: parse_path_token(toks[9].text)?,
+                });
+            }
             if toks.len() < 8
                 || toks.get(2).is_none_or(|t| t.text != "storage")
                 || toks.get(6).is_none_or(|t| t.text != "value")
@@ -611,5 +624,18 @@ mod tests {
     #[test]
     fn negative_add_is_parse_error() {
         assert!(parse_line("scoreboard players add $a v -1").is_err());
+    }
+
+    #[test]
+    fn parses_array_element_holder() {
+        assert_eq!(
+            parse_line("scoreboard players operation $d __d = $a.x.-5 __d")
+                .unwrap(),
+            Some(Cmd::Op(
+                h("$d", "__d"),
+                OpKind::Assign,
+                h("$a.x.-5", "__d")
+            ))
+        );
     }
 }

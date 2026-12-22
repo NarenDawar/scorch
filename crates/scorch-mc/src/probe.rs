@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use crate::McServer;
 
-const HOLDERS: [&str; 66] = [
+const HOLDERS: [&str; 80] = [
     "q1_a",
     "q1_b",
     "q1_c",
@@ -72,6 +72,20 @@ const HOLDERS: [&str; 66] = [
     "mc_miss_s",
     "mc_tcost",
     "mc_tcost_miss",
+    "ar_new",
+    "ar_keep",
+    "ar_val",
+    "ar_lt",
+    "ar_oob",
+    "ar_ret",
+    "ar_after",
+    "ar_nest",
+    "ar_deep",
+    "ar_cost7",
+    "ar_cost8",
+    "ar_copy",
+    "ar_copy8",
+    "ar_copy9",
 ];
 
 const GAMERULE: &str = "max_command_sequence_length";
@@ -96,6 +110,7 @@ pub fn run(server: &mut McServer, repo_root: &Path) -> io::Result<Vec<(String, S
         "div", "divzero", "addneg", "overflow", "store", "retrun", "unset",
         "addmax", "removemax", "addzero", "matches_neg", "unless_eq",
         "st_prep", "mc_prep", "mc_values", "mc_test",
+        "ar_prep", "ar_read", "ar_copy",
     ] {
         cmd(server, &mut rows, &format!("function probe:{function}"))?;
     }
@@ -103,6 +118,7 @@ pub fn run(server: &mut McServer, repo_root: &Path) -> io::Result<Vec<(String, S
     cmd(server, &mut rows, &format!("gamerule {GAMERULE} 10000000"))?;
     cmd(server, &mut rows, "function probe:depth_plain")?;
     cmd(server, &mut rows, "function probe:depth_ret")?;
+    cmd(server, &mut rows, "function probe:ar_deep with storage probe:ar a")?;
     cmd(server, &mut rows, &format!("gamerule {GAMERULE} 65536"))?;
 
     cmd(server, &mut rows, &format!("gamerule {GAMERULE} 10"))?;
@@ -127,6 +143,10 @@ pub fn run(server: &mut McServer, repo_root: &Path) -> io::Result<Vec<(String, S
         "mc_call",
         "mc_tcost",
         "mc_tcost_miss",
+        "ar_cost7",
+        "ar_cost8",
+        "ar_copy8",
+        "ar_copy9",
     ] {
         cmd(server, &mut rows, &format!("function probe:{function}"))?;
     }
@@ -173,7 +193,7 @@ mod tests {
 
     #[test]
     fn holder_list_complete() {
-        assert_eq!(HOLDERS.len(), 66);
+        assert_eq!(HOLDERS.len(), 80);
         let unique: HashSet<&str> = HOLDERS.into_iter().collect();
         assert_eq!(unique.len(), HOLDERS.len());
     }

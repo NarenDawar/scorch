@@ -19,6 +19,7 @@ edge functions for branch arguments.
 | Parameter holder | `$f<id>.p<i>` or `$<name>.arg<i>` (exported) | Entry arguments arrive in fixed holders callable from commands; private holders carry the function id, exported ones use the documented function name. |
 | Return holder | `$f<id>.ret` or `$<name>.ret` (exported) | A call reads the result from a fixed holder; exported functions expose `$<name>.ret` to hand-written commands. |
 | Copy temporary | `$f<id>.t<k>` | Breaks cycles in parallel copies without touching source values already overwritten. `k` restarts at 0 for each copy sequence. |
+| Array element | `$a.<name>.<i>` | Array contents are shared, persistent scores; the `$a.` prefix separates compiler-owned array slots from function-local holders. |
 
 All holder names start with `$` so they read as fake-player compiler slots and
 do not collide with real player names.
@@ -64,6 +65,88 @@ even when its line list is empty. Edge functions are inserted as their own keys.
   copies followed by `function <block>`.
 - **`Return(Some v)`:** `operation $ret O = $v O`. `Return(None)` and
   `Unreachable` emit nothing.
+
+## Arrays
+
+With `O = __<ns>`, an array element is the score `$a.<name>.<i>`.
+
+- **Load function:** directly after `scoreboard objectives add O dummy`, for
+  every declared array in declaration order and every index in ascending order,
+  emit `scoreboard players add $a.<name>.<i> O 0`. This happens at every
+  optimization level, even for unused arrays. New elements start at 0 and
+  existing contents survive reloads and restarts (Q21).
+- **Constant index:** when the index is an `Iconst` and in range, a load is
+  `scoreboard players operation <d> O = $a.<name>.<c> O` and a store is
+  `scoreboard players set $a.<name>.<c> O <const>` for a constant value or
+  `scoreboard players operation $a.<name>.<c> O = <v> O` otherwise. A constant
+  index out of range (possible after inlining) makes a load
+  `scoreboard players set <d> O 0` and makes a store emit nothing.
+- **Run-time index at `-O0`:** each access emits one macro function through
+  `macros::emit_macro_call` with the index holder as `v0`. The load template is
+  `scoreboard players operation <d> O = $a.<name>.$(v0) O`. The store template
+  is
+  `execute if score <index holder> O matches 0..<N-1> run scoreboard players operation $a.<name>.$(v0) O = <v> O`,
+  or `... run scoreboard players set $a.<name>.$(v0) O <const>` for a constant
+  value; when `in_bounds` is true the `execute if score ... run ` prefix is
+  omitted. A run-time read through `operation =` of an out-of-range element
+  reads an unset holder as 0 (Q11); the guard makes a run-time write out of
+  range do nothing.
+- **Run-time index at `-O1`/`-O2` (marked lines):** each access emits one plain
+  line with the index register between two U+0001 characters, meaning the
+  element selected by the register's value when that line runs. A load is
+  `scoreboard players operation <d> O = $a.<name>.\u{1}<ri>\u{1} O`; a store
+  uses the store template above (guard included, `set` for constant values)
+  with `$a.<name>.\u{1}<ri>\u{1}` in its place. `macroize::marked_element`
+  builds the marked holder and `macroize::has_marker` tests for a marker.
+- **Splitting (`macroize.rs`):** after the first peephole and only when the
+  module declares arrays, each file with a marked line is split into shared
+  macro functions `<ns>:__/a<n>` (`n` from 0 in file key order). From the first
+  marked line `p`, lines are scanned forward while collecting the set of
+  holders written so far; a line with a marker whose register is already in
+  that set ends the chunk at `q`. The written holders of a line are recognised
+  for `scoreboard players set|add|remove|operation|reset H ...`,
+  `execute ... store result|success score H ...`, and the same rule after any
+  ` run `; a plain `function X` or `function X with storage ...` writes nothing.
+  The captured index registers become `execute store result storage S m.v<k>
+  int 1 run scoreboard players get <reg> O` lines (first-use order, `S =
+  lower::storage_id(O)`), followed by `function <ns>:__/a<n> with storage S m`
+  in the caller. The new body is the old `p..` text with every marker in
+  `p..q` replaced by `$(v<k>)` and lines that held a marker given a leading
+  `$`; lines from `q` on keep their markers and are split again into a nested
+  macro. Comment lines just before `p` stay in the caller. After macroize, the
+  peephole's `finish` repeats tail paste, forwarding and dead-file removal;
+  this final tail paste may paste a target that contains ` with storage `
+  lines (never one with a line starting with `$`), keeping the same size
+  limits. Before macroize, tail paste refuses targets with marked lines and the
+  swap rewrites refuse a window containing a marker; layout if-conversion
+  refuses when a condition with a marker or `$a.` element and a command writing
+  that array's element could alias, and with two commands when the first writes
+  a register in the condition or one of its markers.
+- **Store before the loop test:** as the last step, a jump back
+  `execute C run return run function H`, where `H` only stores one index and
+  calls the loop body macro, becomes the store followed by
+  `execute C run return run function <body> with storage S m`. This saves the
+  call of `H` in every iteration and wastes one store when the loop ends.
+- **Known elements (`forward.rs`, `-O2`):** a load of an element whose value is
+  known from an earlier load or store is dropped, also across blocks that have
+  exactly one way in.
+- **Operand fusion (`fuse.rs`, `-O1`/`-O2`):** a load with exactly one use, in
+  the same block, with no possible change of the element in between (a store
+  that may alias, `run`, `test`, a call to an impure function) gets no
+  register. It moves to just before its user, which reads the element:
+  `x op= a[i]`, conditions, `score(..) = a[i]`, `b[j] = a[i]`. Conditions and
+  min/max need an index proven in range, since conditions fail on unset
+  holders. The destination of `d = x; d op= a[i]` must not share a register
+  with `i`. A load, an operation and a store on the same element become one
+  command on the element, with the bounds guard when the index is not proven.
+- A load whose result has no register (unused at `-O1`/`-O2`) emits nothing.
+  Interpolated `run`/`test` macro files (`macros::emit_macro_call`) are
+  unchanged and protected from layout and peephole; the marked-line macro pass
+  runs after the first peephole.
+
+### Range facts
+
+At `-O1`/`-O2`, `mark_in_bounds` runs once after the optimization pass loop finishes. Per function it computes an i64 interval for every SSA value (`TOP` whenever an i32 overflow is possible, `(0, 1)` for bools), joins block parameters over incoming edges narrowed by each edge's branch condition, widens moving bounds through the function's `Iconst` thresholds, then runs two intersection narrowing passes. Dominating single-entry conditions and safe `x + c` / `x - c` origins narrow values as well. An `ArrayLoad` or `ArrayStore` index is marked `in_bounds` when its interval at the access block proves `0 <= index < len`; the flag is never cleared.
 
 ## Parallel copies
 

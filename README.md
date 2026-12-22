@@ -69,6 +69,39 @@ becomes a macro returning 1 or 0, stored with
 containing `$(` is not escaped in a macro template: it is treated as a macro
 placeholder when the macro runs.
 
+## Arrays
+
+Top-level arrays of `int` or `bool` have a constant size and are shared by all
+functions:
+
+```sco
+const N: int = 16;
+var seen: [bool; N];
+var count: [int; 4];
+
+export fn main() {
+    for i in 0..N {
+        if !seen[i] {
+            count[i % 4] += 1;
+            seen[i] = true;
+        }
+    }
+}
+```
+
+- Elements start at 0 / `false` when the pack is first loaded and **keep their
+  values** across calls, `/reload` and server restarts. Clear an array yourself
+  if every run must start fresh.
+- Reading outside the array gives 0 / `false` and writing outside it does
+  nothing. A constant index outside the array is a compile error.
+- All arrays of a pack together may have at most 16384 elements.
+- Element `i` is the score holder `$a.<name>.<i>` in the objective `__<ns>`, so
+  other commands can read it.
+
+An index known at compile time costs nothing extra. A run-time index needs a macro
+function; the optimizer shares one between neighbouring accesses and drops bounds
+checks it can prove unnecessary (see "Arrays" in `docs/codegen.md`).
+
 ## Recursion
 
 Recursion and mutual recursion work. Only recursive call sites whose caller and
@@ -118,9 +151,9 @@ cargo test -p scorch-cli --test e2e
   plus the optimizing back end.
 - `-O2`: adds inlining, sparse conditional constant propagation, branch
   threading (removes the bool joins `&&` / `||` produce), tail duplication of
-  tiny return blocks reached with constants (so `return 1` stores `1` directly)
-  and loop rotation (a small loop header is copied onto the loop entry so
-  constants fold there).
+  tiny return blocks reached with constants (so `return 1` stores `1` directly),
+  reuse of array elements already loaded or stored, loop rotation (a small loop header is copied onto the loop entry so
+  constants fold there) and unrolling of small constant-trip loops.
 
 The optimizing back end (`-O1`/`-O2`) does:
 
@@ -134,6 +167,9 @@ The optimizing back end (`-O1`/`-O2`) does:
   fused into `execute if score`;
 - block layout with tail-paste of small blocks and loop-header duplication,
   `return run function` tail calls and if-conversion;
+- arrays: range analysis removes bounds checks, one macro function serves
+  neighbouring accesses, commands read elements directly, `a[i] += x` updates the
+  element in place, and loops store the next index before the loop test;
 - a text peephole pass: self-copy removal, swap-then-op (`x op= y` + swap
   through a temp becomes 3 commands), call forwarding, inlining a one-command
   `return run function` target, loop paste into the back-edge function, frame
@@ -154,10 +190,13 @@ simulator, checks the expected scores and counts executed commands:
 | fib_iter | 126 | 279 | 125 | 0.99 |
 | fib_rec | 4182 | 9525 | 6041 | 1.44 |
 | gcd | 23 | 52 | 21 | 0.91 |
+| histogram | 1302 | 3646 | 1365 | 1.05 |
+| insertion_sort | 737 | 3142 | 1130 | 1.53 |
 | is_prime | 703 | 1677 | 702 | 1.00 |
 | isqrt | 93 | 207 | 92 | 0.99 |
 | macro_tp | 85 | 186 | 101 | 1.19 |
 | powmod | 104 | 298 | 104 | 1.00 |
+| sieve | 1342 | 3900 | 1343 | 1.00 |
 | sum_squares | 65 | 167 | 66 | 1.02 |
 
 The `+1` on sum_squares is the copy of `#n` into a compiler holder, which keeps
@@ -172,6 +211,14 @@ per call. `macro_tp`: the reference steps `v` by 3 each iteration (strength
 reduction), Scorch recomputes `i * 3 - 7` with a multiply; strength reduction
 is not implemented yet.
 
+`insertion_sort` is the array benchmark that clearly loses: about 14 commands per
+shifted element against 9. The reference moves the "hole" index between two
+storage slots with one storage-to-storage copy; Scorch computes `j + 1` in a score
+and stores it again. The reference also compares two elements directly, while
+Scorch loads `a[j]` once and jumps through one more function. `histogram` pays one
+extra function call per pass in its first loop, whose body does arithmetic before
+it stores the index.
+
 ## Real-game agreement tests
 
 The ignored tests in `crates/scorch-mc/tests/realgame.rs` compare the simulator
@@ -184,22 +231,24 @@ cargo run -p scorch-mc -- setup
 cargo test -p scorch-mc --test realgame -- --ignored --test-threads=1
 ```
 
-Real-game status: **passing** on Minecraft Java 26.4.1 (2026-12-21, milestone 3: recursion, exported parameters and macros included): all
+Real-game status: **passing** on Minecraft Java 26.4.1 (2026-12-22, milestone 4: arrays included): all
 expectations match both the expected values and the simulator.
 
 ## Differential tests
 
 `crates/scorch-cli/tests/differential.rs` runs every end-to-end program and
 random generated programs through the IR interpreter and the simulator at every
-level and compares scores. `SCORCH_FUZZ=<n>` sets the number of random seeds
-(3000 seeds take about 12 minutes).
+level and compares scores and array contents. `SCORCH_FUZZ=<n>` sets the number of random
+seeds and `SCORCH_FUZZ_START=<n>` the first one, so a long run can be split over
+several processes.
 
 ## Milestone status
 
 Milestone 1 (`-O0` compiler, simulator, harness), milestone 2 (optimizer,
-optimizing back end, benchmarks) and milestone 3 (completeness: recursion,
-exported functions with parameters, interpolation through macros, diagnostics,
-loop rotation) are complete.
+optimizing back end, benchmarks), milestone 3 (completeness: recursion, exported
+functions with parameters, interpolation through macros, diagnostics, loop
+rotation) and milestone 4 (arrays and their optimizations, loop unrolling) are
+complete.
 
 ## Known limitations
 
@@ -208,9 +257,9 @@ loop rotation) are complete.
   using e.g. `execute as/at` cannot be simulated.
 - `for i in a..=2147483647` never terminates.
 - `$(` inside interpolated text is not escaped.
+- Arrays are top-level only: no local arrays, array parameters or nested arrays.
 - Recursive calls save live values to a storage stack; they cost 4k + 2 commands
   for k saved values per call (see `docs/codegen.md`).
-- Loops with constant trip counts are not unrolled.
 
 ## License
 
