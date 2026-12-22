@@ -6,6 +6,7 @@ use scorch_sema::FuncId;
 
 use crate::isel::{SelBlock, SelTerm};
 use crate::lower::emit_parallel_copy;
+use crate::macroize::{has_marker, markers};
 use crate::names::Names;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -31,6 +32,12 @@ fn is_command(line: &str) -> bool {
 
 fn all_self_copies(copies: &[(String, String)]) -> bool {
     copies.iter().all(|(dest, src)| dest == src)
+}
+
+fn element_array(holder: &str) -> Option<&str> {
+    let rest = holder.strip_prefix("$a.")?;
+    let (name, _) = rest.split_once('.')?;
+    Some(name)
 }
 
 fn cond_reads(cond: &str) -> Vec<(&str, &str)> {
@@ -116,6 +123,12 @@ fn convertible_then(
         if !plain_score || write_aliases || reads.iter().any(|(h, _)| aliasing(h)) {
             return None;
         }
+        if let Some(holder) = commands[0].split_whitespace().nth(3) {
+            let cond_tokens: BTreeSet<&str> = cond.split_whitespace().collect();
+            if cond_tokens.contains(holder) || markers(cond).contains(&holder) {
+                return None;
+            }
+        }
     }
     for cmd in &commands {
         let tokens: Vec<&str> = cmd.split_whitespace().collect();
@@ -128,6 +141,23 @@ fn convertible_then(
         let write = (tokens[3], tokens[4]);
         if reads.contains(&write) {
             return None;
+        }
+    }
+    let cond_arrays: BTreeSet<&str> = cond
+        .split_whitespace()
+        .filter_map(element_array)
+        .collect();
+    let cond_has_element = has_marker(cond) || !cond_arrays.is_empty();
+    if cond_has_element {
+        for cmd in &commands {
+            let Some(holder) = cmd.split_whitespace().nth(3) else {
+                continue;
+            };
+            if let Some(array) = element_array(holder)
+                && (cond_arrays.is_empty() || cond_arrays.contains(array))
+            {
+                return None;
+            }
         }
     }
     Some(commands)

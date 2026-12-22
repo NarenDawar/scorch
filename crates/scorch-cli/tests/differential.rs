@@ -151,6 +151,13 @@ fn check_level(
     let mut module = base.clone();
     scorch_opt::optimize(&mut module, level);
     let pack = build_pack(NS, &module, map, level);
+    for (path, text) in &pack.files {
+        assert!(
+            !text.contains('\u{1}'),
+            "marker survived in {} at {level:?}",
+            path.display()
+        );
+    }
     if let Err(err) = pack.write_to(pack_dir) {
         return LevelOutcome::Err(format!("write pack: {err}"));
     }

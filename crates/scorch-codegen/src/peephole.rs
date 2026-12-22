@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::macroize::has_marker;
+
 const MAX_ROUNDS: usize = 32;
 
 pub fn optimize(files: &mut BTreeMap<String, Vec<String>>, protected: &BTreeSet<String>) {
@@ -12,13 +14,25 @@ pub fn optimize(files: &mut BTreeMap<String, Vec<String>>, protected: &BTreeSet<
     }
 }
 
+pub fn finish(files: &mut BTreeMap<String, Vec<String>>, protected: &BTreeSet<String>) {
+    for _ in 0..MAX_ROUNDS {
+        let before = files.clone();
+        tail_paste(files, true);
+        forward_calls(files);
+        delete_unreferenced(files, protected);
+        if *files == before {
+            break;
+        }
+    }
+}
+
 fn round(files: &mut BTreeMap<String, Vec<String>>, protected: &BTreeSet<String>) {
     for lines in files.values_mut() {
         lines.retain(|line| !is_self_copy(line));
     }
     frame_reuse(files);
     inline_return_targets(files);
-    tail_paste(files);
+    tail_paste(files, false);
     commutative_swaps(files);
     swap_then_ops(files);
     forward_calls(files);
@@ -163,7 +177,7 @@ fn exact_function_call(line: &str) -> Option<&str> {
     Some(target)
 }
 
-fn tail_paste(files: &mut BTreeMap<String, Vec<String>>) {
+fn tail_paste(files: &mut BTreeMap<String, Vec<String>>, allow_storage: bool) {
     let keys: Vec<String> = files.keys().cloned().collect();
     for name in keys {
         let Some(lines) = files.get(&name) else {
@@ -183,7 +197,9 @@ fn tail_paste(files: &mut BTreeMap<String, Vec<String>>) {
         };
         if target_lines.iter().any(|line| {
             let trimmed = line.trim();
-            trimmed.starts_with('$') || trimmed.contains(" with storage ")
+            trimmed.starts_with('$')
+                || (!allow_storage && trimmed.contains(" with storage "))
+                || has_marker(line)
         }) {
             continue;
         }
@@ -266,6 +282,13 @@ fn commutative_swap_at(lines: &[String], i: usize) -> Option<(usize, [String; 3]
             if swap[0] != copy(first, second) || swap[1] != copy(second, t) {
                 return None;
             }
+            if lines
+                .get(i..=s + 2)?
+                .iter()
+                .any(|line| has_marker(line))
+            {
+                return None;
+            }
             return Some((
                 s,
                 [
@@ -334,6 +357,13 @@ fn swap_then_op_at(lines: &[String], i: usize) -> Option<([usize; 4], [String; 3
     let copy = |dst: &str, from: &str| {
         format!("scoreboard players operation {dst} {obj} = {from} {obj}")
     };
+    if lines
+        .get(i..=i3)?
+        .iter()
+        .any(|line| has_marker(line))
+    {
+        return None;
+    }
     Some((
         [i, i1, i2, i3],
         [

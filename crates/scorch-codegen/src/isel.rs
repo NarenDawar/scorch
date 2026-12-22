@@ -9,6 +9,7 @@ use scorch_syntax::span::{SourceMap, Span};
 
 use crate::liveness::Liveness;
 use crate::lower::{emit_parallel_copy, emit_restore, emit_save};
+use crate::macroize::marked_element;
 use crate::macros::{self, MacroCall, RawText};
 use crate::names::Names;
 use crate::regalloc::{fuses_into_branch, Alloc};
@@ -373,21 +374,10 @@ fn select_inst(
                 }
             } else {
                 let index_holder = reg(cx, *index);
-                let template = format!(
-                    "scoreboard players operation {rd} {obj} = $a.{}.$(v0) {obj}",
-                    info.name
-                );
-                let emitted = macros::emit_macro_call(
-                    cx.names,
-                    cx.fid,
-                    &obj,
-                    cx.macro_next,
-                    &[index_holder],
-                    &template,
-                    MacroCall::Cmd,
-                    out,
-                );
-                cx.macros.insert(emitted.loc, vec![emitted.file_line]);
+                let elem = marked_element(&info.name, &index_holder);
+                out.push(format!(
+                    "scoreboard players operation {rd} {obj} = {elem} {obj}"
+                ));
             }
         }
         InstKind::ArrayStore {
@@ -411,19 +401,14 @@ fn select_inst(
                 }
             } else {
                 let index_holder = reg(cx, *index);
+                let elem = marked_element(&info.name, &index_holder);
                 let body = if let Some(&cv) = consts.get(value) {
-                    format!(
-                        "scoreboard players set $a.{}.$(v0) {obj} {cv}",
-                        info.name
-                    )
+                    format!("scoreboard players set {elem} {obj} {cv}")
                 } else {
                     let rv = reg(cx, *value);
-                    format!(
-                        "scoreboard players operation $a.{}.$(v0) {obj} = {rv} {obj}",
-                        info.name
-                    )
+                    format!("scoreboard players operation {elem} {obj} = {rv} {obj}")
                 };
-                let template = if *in_bounds {
+                let line = if *in_bounds {
                     body
                 } else {
                     format!(
@@ -431,17 +416,7 @@ fn select_inst(
                         info.len - 1
                     )
                 };
-                let emitted = macros::emit_macro_call(
-                    cx.names,
-                    cx.fid,
-                    &obj,
-                    cx.macro_next,
-                    &[index_holder],
-                    &template,
-                    MacroCall::Cmd,
-                    out,
-                );
-                cx.macros.insert(emitted.loc, vec![emitted.file_line]);
+                out.push(line);
             }
         }
         InstKind::RawCmd(parts) => match macros::resolve_raw(parts, consts) {
