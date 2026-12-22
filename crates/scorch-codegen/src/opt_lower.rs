@@ -7,9 +7,11 @@ use scorch_sema::FuncId;
 use scorch_syntax::span::SourceMap;
 
 use crate::early_copy::early_arg_copies;
+use crate::early_index::early_index;
 use crate::isel::{select_block, Ctx};
 use crate::layout::layout_function;
 use crate::liveness::Liveness;
+use crate::macroize;
 use crate::names::Names;
 use crate::peephole;
 use crate::regalloc::{allocate, check_alloc};
@@ -37,6 +39,7 @@ pub(crate) fn lower_module_opt_with_scc(
         let f = &m.funcs[fi];
         let mut fc = f.clone();
         early_arg_copies(&mut fc);
+        early_index(&mut fc);
         let f = &fc;
         let fid = FuncId(fi as u32);
         let live = Liveness::compute(f);
@@ -101,6 +104,10 @@ pub(crate) fn lower_module_opt_with_scc(
     protected.insert(format!("{ns}:__/load"));
     protected.extend(macro_names);
     peephole::optimize(&mut out, &protected);
+    if !m.arrays.is_empty() {
+        macroize::macroize(&mut out, ns, &obj);
+        peephole::finish(&mut out, &protected);
+    }
     (out, consts)
 }
 
@@ -809,5 +816,64 @@ export fn f() {
             !lines.iter().any(|l| l.contains("run say hi")),
             "{out:?}"
         );
+    }
+
+    fn macro_files(out: &BTreeMap<String, Vec<String>>) -> Vec<&String> {
+        out.keys().filter(|k| k.contains(":__/a")).collect()
+    }
+
+    #[test]
+    fn early_index_brings_later_index_before_first_access() {
+        let (out, _) = lower(
+            r##"
+var a: [int; 4];
+export fn main() -> int {
+    let i = score("#i", "o");
+    let x = a[i];
+    let y = a[i + 1];
+    return x + y;
+}
+"##,
+        );
+        assert_eq!(macro_files(&out).len(), 1, "{out:?}");
+    }
+
+    #[test]
+    fn early_index_keeps_load_index_nested() {
+        let (out, _) = lower(
+            r##"
+var a: [int; 4];
+export fn main() -> int {
+    let i = score("#i", "o");
+    let x = a[i];
+    let y = a[x];
+    return x + y;
+}
+"##,
+        );
+        assert_eq!(macro_files(&out).len(), 2, "{out:?}");
+    }
+
+    #[test]
+    fn swap_uses_one_macro_and_two_index_stores() {
+        let (out, _) = lower(
+            r##"
+var a: [int; 4];
+export fn main() {
+    let i = score("#i", "o");
+    let j = score("#j", "o");
+    let t = a[i];
+    a[i] = a[j];
+    a[j] = t;
+}
+"##,
+        );
+        assert_eq!(macro_files(&out).len(), 1, "{out:?}");
+        let stores = out
+            .values()
+            .flatten()
+            .filter(|l| l.starts_with("execute store result storage d:__ m.v"))
+            .count();
+        assert_eq!(stores, 2, "{out:?}");
     }
 }

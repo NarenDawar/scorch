@@ -93,6 +93,14 @@ fn setup_pack(program: &Path, tmp: &Path, level: OptLevel) -> Result<PathBuf, St
         .ok_or_else(|| format!("program has no file name: {}", program.display()))?;
     fs::copy(program, src.join(name)).map_err(|err| err.to_string())?;
     let (pack, _) = compile_dir(&src, "t", level)?;
+    for (path, text) in &pack.files {
+        assert!(
+            !text.contains('\u{1}'),
+            "{}: marker survived in {} at {level:?}",
+            program.display(),
+            path.display()
+        );
+    }
     let pack_dir = tmp.join("pack");
     pack.write_to(&pack_dir).map_err(|err| err.to_string())?;
     Ok(pack_dir)
@@ -247,6 +255,9 @@ export fn bump() {
         fs::create_dir_all(&src).unwrap();
         fs::write(src.join("main.sco"), source).unwrap();
         let (pack, _) = compile_dir(&src, "t", level).expect("hidden write compiles");
+        for (path, text) in &pack.files {
+            assert!(!text.contains('\u{1}'), "{}", path.display());
+        }
         let pack_dir = tmp.path().join("pack");
         pack.write_to(&pack_dir).unwrap();
         let loaded = load_pack(&pack_dir).unwrap();
@@ -261,6 +272,48 @@ export fn bump() {
 }
 
 #[test]
+fn loop_array_command_count() {
+    let source = r##"
+var a: [int; 8];
+
+export fn main() {
+    let n = score("#n", "res");
+    var s = 0;
+    for k in 0..n { s += a[k]; }
+    score("#s", "res") = s;
+}
+"##;
+    let mut counts = Vec::new();
+    for n in 0..=3 {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("main.sco"), source).unwrap();
+        let (pack, _) = compile_dir(&src, "t", OptLevel::O2).expect("loop compiles");
+        for (path, text) in &pack.files {
+            assert!(!text.contains('\u{1}'), "{}", path.display());
+        }
+        let pack_dir = tmp.path().join("pack");
+        pack.write_to(&pack_dir).unwrap();
+        let loaded = load_pack(&pack_dir).unwrap();
+        let mut machine = Machine::new(loaded);
+        machine.chain_limit = CHAIN_LIMIT;
+        machine.run_tag("minecraft:load").expect("load tag");
+        machine.set_score("#n", "res", n);
+        let stats = machine.call("t:main").expect("main");
+        assert_eq!(machine.score("#s", "res"), Some(0));
+        counts.push(stats.commands);
+    }
+    // With n = 0 no iteration runs, so main costs 6 commands (1 for the call
+    // itself, 3 setup lines, 1 failing entry test, 1 exit store). Each extra
+    // iteration adds exactly 8 commands: 2 for the loop test line
+    // (`execute if ... run return run function header`), 2 to store the index
+    // into macro storage, 1 for the macro call, and 3 macro-body lines (array
+    // load, add to the sum, increment the index).
+    assert_eq!(counts, vec![6, 14, 22, 30], "n = 0..=3");
+}
+
+#[test]
 fn example_sum_squares() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
@@ -270,6 +323,9 @@ fn example_sum_squares() {
     let mut counts = Vec::new();
     for level in LEVELS {
         let (pack, _) = compile_dir(&src, "t", level).expect("sum_squares compiles");
+        for (path, text) in &pack.files {
+            assert!(!text.contains('\u{1}'), "{}", path.display());
+        }
         let tmp = tempfile::tempdir().unwrap();
         let pack_dir = tmp.path().join("pack");
         pack.write_to(&pack_dir).unwrap();

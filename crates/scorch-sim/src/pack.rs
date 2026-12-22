@@ -40,26 +40,7 @@ pub fn load_pack(dir: &Path) -> Result<Pack, SimError> {
             for file in files {
                 let key = format!("{ns}:{}", relative_key(&function_dir, &file, "mcfunction")?);
                 let text = fs::read_to_string(&file).map_err(|e| io_error(&file, &e))?;
-                let mut cmds = Vec::new();
-                for (idx, line) in text.lines().enumerate() {
-                    let trimmed = line.trim();
-                    if let Some(rest) = trimmed.strip_prefix('$') {
-                        cmds.push(Cmd::Macro(rest.to_string()));
-                        continue;
-                    }
-                    match parse_line(line) {
-                        Ok(Some(cmd)) => cmds.push(cmd),
-                        Ok(None) => {}
-                        Err(err) => {
-                            return Err(SimError::Parse {
-                                file: file.clone(),
-                                line: idx + 1,
-                                msg: err.msg,
-                            });
-                        }
-                    }
-                }
-                pack.functions.insert(key, cmds);
+                pack.functions.insert(key, parse_function(&text, &file)?);
             }
         }
 
@@ -78,6 +59,56 @@ pub fn load_pack(dir: &Path) -> Result<Pack, SimError> {
     }
 
     Ok(pack)
+}
+
+/// Loads a pack from memory: paths relative to the pack root, as in
+/// `data/<ns>/function/<path>.mcfunction`. Other files are ignored.
+pub fn load_files<'a>(
+    files: impl IntoIterator<Item = (&'a Path, &'a str)>,
+) -> Result<Pack, SimError> {
+    let mut pack = Pack::default();
+    for (path, text) in files {
+        let rel = path.to_string_lossy().replace('\\', "/");
+        let Some((ns, rest)) = rel.strip_prefix("data/").and_then(|r| r.split_once('/')) else {
+            continue;
+        };
+        if let Some(name) = rest
+            .strip_prefix("function/")
+            .and_then(|r| r.strip_suffix(".mcfunction"))
+        {
+            pack.functions
+                .insert(format!("{ns}:{name}"), parse_function(text, path)?);
+        } else if let Some(name) = rest
+            .strip_prefix("tags/function/")
+            .and_then(|r| r.strip_suffix(".json"))
+        {
+            pack.tags
+                .insert(format!("{ns}:{name}"), parse_tag_values(text, path)?);
+        }
+    }
+    Ok(pack)
+}
+
+fn parse_function(text: &str, file: &Path) -> Result<Vec<Cmd>, SimError> {
+    let mut cmds = Vec::new();
+    for (idx, line) in text.lines().enumerate() {
+        if let Some(rest) = line.trim().strip_prefix('$') {
+            cmds.push(Cmd::Macro(rest.to_string()));
+            continue;
+        }
+        match parse_line(line) {
+            Ok(Some(cmd)) => cmds.push(cmd),
+            Ok(None) => {}
+            Err(err) => {
+                return Err(SimError::Parse {
+                    file: file.to_path_buf(),
+                    line: idx + 1,
+                    msg: err.msg,
+                });
+            }
+        }
+    }
+    Ok(cmds)
 }
 
 fn collect_files(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) -> Result<(), SimError> {

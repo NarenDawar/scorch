@@ -81,7 +81,7 @@ With `O = __<ns>`, an array element is the score `$a.<name>.<i>`.
   `scoreboard players operation $a.<name>.<c> O = <v> O` otherwise. A constant
   index out of range (possible after inlining) makes a load
   `scoreboard players set <d> O 0` and makes a store emit nothing.
-- **Run-time index:** each access emits one macro function through
+- **Run-time index at `-O0`:** each access emits one macro function through
   `macros::emit_macro_call` with the index holder as `v0`. The load template is
   `scoreboard players operation <d> O = $a.<name>.$(v0) O`. The store template
   is
@@ -91,9 +91,41 @@ With `O = __<ns>`, an array element is the score `$a.<name>.<i>`.
   omitted. A run-time read through `operation =` of an out-of-range element
   reads an unset holder as 0 (Q11); the guard makes a run-time write out of
   range do nothing.
+- **Run-time index at `-O1`/`-O2` (marked lines):** each access emits one plain
+  line with the index register between two U+0001 characters, meaning the
+  element selected by the register's value when that line runs. A load is
+  `scoreboard players operation <d> O = $a.<name>.\u{1}<ri>\u{1} O`; a store
+  uses the store template above (guard included, `set` for constant values)
+  with `$a.<name>.\u{1}<ri>\u{1}` in its place. `macroize::marked_element`
+  builds the marked holder and `macroize::has_marker` tests for a marker.
+- **Splitting (`macroize.rs`):** after the first peephole and only when the
+  module declares arrays, each file with a marked line is split into shared
+  macro functions `<ns>:__/a<n>` (`n` from 0 in file key order). From the first
+  marked line `p`, lines are scanned forward while collecting the set of
+  holders written so far; a line with a marker whose register is already in
+  that set ends the chunk at `q`. The written holders of a line are recognised
+  for `scoreboard players set|add|remove|operation|reset H ...`,
+  `execute ... store result|success score H ...`, and the same rule after any
+  ` run `; a plain `function X` or `function X with storage ...` writes nothing.
+  The captured index registers become `execute store result storage S m.v<k>
+  int 1 run scoreboard players get <reg> O` lines (first-use order, `S =
+  lower::storage_id(O)`), followed by `function <ns>:__/a<n> with storage S m`
+  in the caller. The new body is the old `p..` text with every marker in
+  `p..q` replaced by `$(v<k>)` and lines that held a marker given a leading
+  `$`; lines from `q` on keep their markers and are split again into a nested
+  macro. Comment lines just before `p` stay in the caller. After macroize, the
+  peephole's `finish` repeats tail paste, forwarding and dead-file removal;
+  this final tail paste may paste a target that contains ` with storage `
+  lines (never one with a line starting with `$`), keeping the same size
+  limits. Before macroize, tail paste refuses targets with marked lines and the
+  swap rewrites refuse a window containing a marker; layout if-conversion
+  refuses when a condition with a marker or `$a.` element and a command writing
+  that array's element could alias, and with two commands when the first writes
+  a register in the condition or one of its markers.
 - A load whose result has no register (unused at `-O1`/`-O2`) emits nothing.
-  Run-time array macro files are protected from layout and peephole like the
-  other macro files.
+  Interpolated `run`/`test` macro files (`macros::emit_macro_call`) are
+  unchanged and protected from layout and peephole; the marked-line macro pass
+  runs after the first peephole.
 
 ## Parallel copies
 
