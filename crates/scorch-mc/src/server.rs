@@ -30,10 +30,13 @@ pub fn setup(tools: &Path) -> io::Result<()> {
         ("rcon.port", RCON_PORT.to_string()),
         ("rcon.password", password),
         ("broadcast-rcon-to-ops", "false".to_string()),
+        // An empty server stops ticking after 60 s by default, and load
+        // functions run on the tick after `/reload`: they would never run.
+        ("pause-when-empty-seconds", "0".to_string()),
     ];
 
     let mut lines: Vec<String> = existing.lines().map(str::to_string).collect();
-    let mut seen = [false; 4];
+    let mut seen = vec![false; desired.len()];
     for line in &mut lines {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
@@ -66,6 +69,7 @@ pub struct McServer {
 
 impl McServer {
     pub fn start(tools: &Path) -> io::Result<McServer> {
+        setup(tools)?;
         let server_dir = tools.join("server");
         let java = tools.join("jdk25").join("bin").join("java.exe");
         let password = read_property(tools, "rcon.password")?
@@ -169,6 +173,12 @@ impl McServer {
     }
 
     pub fn install_pack(&mut self, pack_dir: &Path, name: &str) -> io::Result<()> {
+        self.copy_pack(pack_dir, name)?;
+        self.reload()
+    }
+
+    /// Copies a pack into the world without loading it; call `reload` after the last one.
+    pub fn copy_pack(&mut self, pack_dir: &Path, name: &str) -> io::Result<()> {
         let dst = self
             .server_dir
             .join("world")
@@ -181,9 +191,38 @@ impl McServer {
                 fs::remove_file(&dst)?;
             }
         }
-        copy_dir_all(pack_dir, &dst)?;
+        copy_dir_all(pack_dir, &dst)
+    }
+
+    /// Reloads all packs and waits until their load functions have run.
+    pub fn reload(&mut self) -> io::Result<()> {
         self.rcon.exec("reload")?;
+        self.wait_for_tick()
+    }
+
+    /// Waits until the server has run a tick, so `#minecraft:load` functions of
+    /// packs installed by the last reload have run.
+    fn wait_for_tick(&mut self) -> io::Result<()> {
+        let start = self.game_time()?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while self.game_time()? <= start {
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "the server is not ticking, so load functions did not run",
+                ));
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
         Ok(())
+    }
+
+    fn game_time(&mut self) -> io::Result<u64> {
+        let reply = self.rcon.exec("time query gametime")?;
+        reply
+            .split_whitespace()
+            .find_map(|word| word.parse().ok())
+            .ok_or_else(|| io::Error::other(format!("unexpected game time reply `{reply}`")))
     }
 
     pub fn get_score(&mut self, holder: &str, obj: &str) -> io::Result<Option<i32>> {

@@ -35,6 +35,14 @@ fn start_clean_server() -> McServer {
     McServer::start(&tools_dir()).expect("start server")
 }
 
+/// Removes a pack's own objective. Array contents live there and persist in the
+/// world by design, while the simulator always starts empty.
+fn forget_scores(server: &mut McServer, objective: &str) {
+    server
+        .cmd(&format!("scoreboard objectives remove {objective}"))
+        .expect("remove objective");
+}
+
 fn pack_for(src: &Path, ns: &str) -> (PathBuf, tempfile::TempDir) {
     let (pack, _) = compile_dir(src, ns, OptLevel::O0).expect("compile");
     let tmp = tempfile::tempdir().unwrap();
@@ -350,6 +358,7 @@ fn o2_programs_and_benches_agree_with_real_game() {
         // Headers name the e2e namespace's objective (`__t`); here it is `__<ns>`.
         let spec = spec.with_objective("__t", &format!("__{ns}"));
         let pack_dir = write_pack(&src, &ns, OptLevel::O2, tmp.path());
+        forget_scores(&mut server, &format!("__{ns}"));
         server
             .install_pack(&pack_dir, &format!("scorch_{ns}"))
             .expect("install");
@@ -385,21 +394,28 @@ fn o2_programs_and_benches_agree_with_real_game() {
         .collect();
     names.sort();
     assert!(!names.is_empty());
+    let mut packs = Vec::new();
     for name in &names {
+        let pack_dir = write_pack(&bench.join(name), name, OptLevel::O2, tmp.path());
+        forget_scores(&mut server, &format!("__{name}"));
+        server.copy_pack(&pack_dir, &format!("scorch_b_{name}")).expect("copy");
+        packs.push(pack_dir);
+    }
+    server.reload().expect("reload");
+    for (name, pack_dir) in names.iter().zip(&packs) {
         let dir = bench.join(name);
         let inputs = parse_score_file(&dir.join("inputs.txt"));
         let expects = parse_score_file(&dir.join("expect.txt"));
-        let pack_dir = write_pack(&dir, name, OptLevel::O2, tmp.path());
-        server.install_pack(&pack_dir, &format!("scorch_b_{name}")).expect("install");
         check_game_run(
             &mut server,
-            &pack_dir,
+            pack_dir,
             &format!("{name}:main"),
             &inputs,
             &expects,
             &format!("{name} O2"),
         );
         // All reference packs share the `ref` namespace: install one at a time.
+        forget_scores(&mut server, "ref");
         server.install_pack(&dir.join("ref"), "scorch_ref").expect("install ref");
         check_game_run(
             &mut server,
