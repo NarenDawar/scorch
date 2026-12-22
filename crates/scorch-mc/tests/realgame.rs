@@ -110,6 +110,29 @@ struct ProgramSpec {
     limit: Option<u64>,
 }
 
+impl ProgramSpec {
+    fn with_objective(self, from: &str, to: &str) -> ProgramSpec {
+        let map = |obj: String| if obj == from { to.to_string() } else { obj };
+        ProgramSpec {
+            actions: self
+                .actions
+                .into_iter()
+                .map(|action| match action {
+                    Action::Set(h, o, n) => Action::Set(h, map(o), n),
+                    Action::Check(h, o, n) => Action::Check(h, map(o), n),
+                    call => call,
+                })
+                .collect(),
+            expects: self
+                .expects
+                .into_iter()
+                .map(|(h, o, n)| (h, map(o), n))
+                .collect(),
+            limit: self.limit,
+        }
+    }
+}
+
 fn parse_program_spec(path: &Path) -> ProgramSpec {
     let text = fs::read_to_string(path).expect("read program");
     let mut spec = ProgramSpec::default();
@@ -324,6 +347,8 @@ fn o2_programs_and_benches_agree_with_real_game() {
         fs::create_dir_all(&src).unwrap();
         fs::copy(&program, src.join(format!("{stem}.sco"))).unwrap();
         let ns = format!("p_{stem}");
+        // Headers name the e2e namespace's objective (`__t`); here it is `__<ns>`.
+        let spec = spec.with_objective("__t", &format!("__{ns}"));
         let pack_dir = write_pack(&src, &ns, OptLevel::O2, tmp.path());
         server
             .install_pack(&pack_dir, &format!("scorch_{ns}"))

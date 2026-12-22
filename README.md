@@ -151,12 +151,12 @@ simulator, checks the expected scores and counts executed commands:
 | bench | hand-written | -O0 | -O2 | -O2 / ref |
 |---|---|---|---|---|
 | collatz | 1045 | 2804 | 893 | 0.85 |
-| fib_iter | 126 | 279 | 127 | 1.01 |
-| fib_rec | TBD | TBD | TBD | TBD |
-| gcd | 23 | 52 | 23 | 1.00 |
-| is_prime | 703 | 1677 | 704 | 1.00 |
-| isqrt | 93 | 207 | 94 | 1.01 |
-| macro_tp | TBD | TBD | TBD | TBD |
+| fib_iter | 126 | 279 | 125 | 0.99 |
+| fib_rec | 4182 | 9525 | 6041 | 1.44 |
+| gcd | 23 | 52 | 21 | 0.91 |
+| is_prime | 703 | 1677 | 702 | 1.00 |
+| isqrt | 93 | 207 | 92 | 0.99 |
+| macro_tp | 85 | 186 | 101 | 1.19 |
 | powmod | 104 | 298 | 104 | 1.00 |
 | sum_squares | 65 | 167 | 66 | 1.02 |
 
@@ -164,7 +164,13 @@ The `+1` on sum_squares is the copy of `#n` into a compiler holder, which keeps
 Scorch's "unset reads as 0" semantics (Q11): `execute if score` fails on an
 unset holder, so reading `#n bench` directly in the loop test would be unsound.
 
-fib_rec: TBD
+The two milestone-3 benchmarks lose to hand-written packs. `fib_rec`: the
+reference keeps one storage frame per call and saves the partial sum into it,
+while Scorch saves whichever scores are live at each recursive call site and
+routes the argument and result through the `.p0`/`.ret` holders, a few copies
+per call. `macro_tp`: the reference steps `v` by 3 each iteration (strength
+reduction), Scorch recomputes `i * 3 - 7` with a multiply; strength reduction
+is not implemented yet.
 
 ## Real-game agreement tests
 
@@ -178,7 +184,7 @@ cargo run -p scorch-mc -- setup
 cargo test -p scorch-mc --test realgame -- --ignored --test-threads=1
 ```
 
-Real-game status: **passing** on Minecraft Java 26.4.1 (2026-12-20): all
+Real-game status: **passing** on Minecraft Java 26.4.1 (2026-12-21, milestone 3: recursion, exported parameters and macros included): all
 expectations match both the expected values and the simulator.
 
 ## Differential tests
