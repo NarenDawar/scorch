@@ -44,6 +44,10 @@ impl Names {
         format!("{}:__/f{}/e{}", self.ns, f.0, n)
     }
 
+    pub fn macro_fn(&self, f: FuncId, n: u32) -> String {
+        format!("{}:__/f{}/m{}", self.ns, f.0, n)
+    }
+
     pub fn value(&self, f: FuncId, v: Value) -> String {
         format!("$f{}.v{}", f.0, v.0)
     }

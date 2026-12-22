@@ -290,6 +290,7 @@ fn parse_data(line: &str, toks: &[Tok<'_>]) -> Result<Cmd, ParseError> {
                 Ok(Cmd::DataGet { storage, path })
             }
         }
+        "merge" => Ok(Cmd::Raw(line.to_string())),
         other => Err(ParseError::new(format!(
             "unsupported data subcommand `{other}`"
         ))),

@@ -14,6 +14,7 @@ edge functions for branch arguments.
 | Exported entry block | `<ns>:<name>` | Hand-written commands and `#[tick]`/`#[load]` tags call exported functions by a stable, documented name. |
 | Any other block | `<ns>:__/f<id>/b<id>` | Private names are not part of the public surface; the `__/` directory separates generated blocks from user-visible names. `f<id>` keeps names unique across functions and `b<id>` across blocks. |
 | Edge function | `<ns>:__/f<id>/e<n>` | Branch arguments need a function to run the copy and then jump; numbering per function in emission order keeps names deterministic. |
+| Macro function | `<ns>:__/f<id>/m<n>` | Interpolated `run`/`test` strings call one generated macro per function, numbered in emission order. |
 | Value holder | `$f<id>.v<n>` | Every SSA value is a distinct fake player, so values never clobber each other. Values are always function-local, even in exported functions. |
 | Parameter holder | `$f<id>.p<i>` or `$<name>.arg<i>` (exported) | Entry arguments arrive in fixed holders callable from commands; private holders carry the function id, exported ones use the documented function name. |
 | Return holder | `$f<id>.ret` or `$<name>.ret` (exported) | A call reads the result from a fixed holder; exported functions expose `$<name>.ret` to hand-written commands. |
@@ -45,8 +46,10 @@ even when its line list is empty. Edge functions are inserted as their own keys.
 - **`Cmp`:** `execute store success score $v O if score $a O <op> $b O`; `Ne`
   uses `unless score $a O = $b O`. `store success` yields 0/1.
 - **`Not`:** `execute store success score $v O if score $a O matches 0`.
-- **`RawTest s`:** `execute store success score $v O if <s>`.
-- **`RawCmd s`:** emitted verbatim.
+- **`RawTest s`:** `execute store success score $v O if <s>`; with run-time
+  interpolated values, the macro form in "Macros".
+- **`RawCmd s`:** emitted verbatim; with run-time interpolated values, the
+  macro form in "Macros".
 - **`ScoreLoad`:** `operation $v O = <holder> <obj>`.
 - **`ScoreStore`:** `operation <holder> <obj> = $val O`.
 - **`Call f(args)`:** copies each argument into `f`'s param holder, emits
@@ -106,6 +109,47 @@ at least one recursive call, `__/load` ends with
 `data modify storage S s set value []` after the objective and constant-holder
 lines, initializing the stack.
 
+## Macros
+
+A `run` or `test` string is a list of literal and value parts. A value whose
+defining instruction in the same function is `Iconst(n)` is spliced as the
+decimal text of `n`. If no value remains, the string lowers exactly like a
+plain literal: `RawCmd` is emitted verbatim and `RawTest` uses the existing
+condition forms, including fusion into branches at `-O1`/`-O2`. A `const`
+always lowers to an `Iconst`, so `const W: int = 7; run "say {W}";` emits
+`say 7` and no macro file.
+
+Otherwise the distinct remaining values are `v0, v1, ...` in first-use order,
+with `h_k` the holder codegen uses for `v_k` (`$f<id>.v<id>` at `-O0`, the
+value's register at `-O1`/`-O2`), `S = <ns>:__`, `O = __<ns>`, and macro
+function `<ns>:__/f<F>/m<n>` (`n` numbered per function from 0 in emission
+order):
+
+- for each `k`:
+  `execute store result storage S m.v<k> int 1 run scoreboard players get h_k O`
+- `RawCmd`: `function <ns>:__/f<F>/m<n> with storage S m`
+- `RawTest` with result holder `d`:
+  `execute store result score d O run function <ns>:__/f<F>/m<n> with storage S m`
+
+The extra file `<ns>:__/f<F>/m<n>` holds exactly one line: `$` followed by the
+text with each `v_k` written `$(v<k>)`; for `RawTest` it is
+`$return run execute if ` followed by the condition text. The same value used
+twice gets one `m.v` slot. A `RawTest` that needs a macro never fuses into a
+branch: its 0/1 result is stored in a register and the branch tests that
+register. Constants spliced into raw text need no register
+(`is_immediate_only` agrees).
+
+Macro files survive layout and peephole untouched: they are in the peephole's
+protected set, references through `function <loc> with storage ...` count for
+`delete_unreferenced`, and no peephole rule pastes, edits or deletes `$` lines
+or `function ... with storage` lines (`exact_function_call` rejects lines with
+extra tokens).
+
+Literal text containing `$(` is not escaped. In a string that still has a
+run-time value, the literal `$(` reaches the macro template and the game treats
+it as a macro substitution when the macro runs; only a string with no
+remaining values is emitted verbatim.
+
 ## Line comments
 
 `# <file>:<line>` (from `SourceMap::line_of`, using the file name and 1-based
@@ -139,12 +183,12 @@ register allocation and instruction selection.
 | `Binary(Add/Mul/Min/Max, a, b)` | Swap if `a` is a constant and `b` is not. |
 | `Binary(op, a, b)` | Copy `r(a)` to `r(d)` if different. Nonconstant `b`: `operation r(d) O <op>= r(b) O` (`+= -= *= /= %= < >`). Add/Sub with constant: `add`/`remove` by sign, `0` emits nothing, `i32::MIN` uses the `$c.m2147483648` holder. Other ops with constant `c`: `operation r(d) O <op>= <const_holder(c)> O`. Both constants: `a` has a register. |
 | `Neg(a)` | `set r(d) O 0`, then `operation r(d) O -= r(a) O`. |
-| Fused `Cmp`/`Not`/`RawTest` | Emit nothing; the branch uses the condition directly. |
-| Materialized `Cmp`/`Not`/`RawTest` | `execute store success score r(d) O <cond>`. |
+| Fused `Cmp`/`Not`/`RawTest` | Emit nothing; the branch uses the condition directly (a `RawTest` needing a macro is never fused). |
+| Materialized `Cmp`/`Not`/`RawTest` | `execute store success score r(d) O <cond>`; a `RawTest` needing a macro uses the macro form in "Macros". |
 | `Call(g, args)` | Copy each `r(arg)` into param holder `g`, `function block_fn(g, 0)`, copy `ret(g)` into `r(d)` when it has a register. |
 | `ScoreLoad` | `operation r(d) O = holder t`. |
 | `ScoreStore` | Constant value: `set holder t c`; else `operation holder t = r(value) O`. |
-| `RawCmd(s)` | Verbatim. |
+| `RawCmd(s)` | Verbatim; macro form for run-time interpolation. |
 | `Return(Some(v))` | Constant: `set ret O c`; else `operation ret O = r(v) O`. |
 
 ### Conditions
@@ -156,7 +200,7 @@ register allocation and instruction selection.
   overflows, compare against `const_holder(c)` instead. Without constants:
   `if score r(a) O < <= > >= = r(b) O`; `Ne` is `unless ... =`.
 - Fused `Not(x)`: `if score r(x) O matches 0`.
-- Fused `RawTest(s)`: `if s`.
+- Fused `RawTest(s)`: `if s` (only when no macro is needed).
 - Any other branch value: `if score r(v) O matches 1`.
 - Constant holders used by selection are added to `__/load` in ascending order.
 

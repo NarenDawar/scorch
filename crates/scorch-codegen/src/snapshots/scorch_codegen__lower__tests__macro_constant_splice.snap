@@ -1,0 +1,8 @@
+---
+source: crates/scorch-codegen/src/lower.rs
+expression: render(&out)
+---
+d:__/f0/b0
+  # main.sco:4
+  scoreboard players set $f0.v0 __d 7
+  say 7

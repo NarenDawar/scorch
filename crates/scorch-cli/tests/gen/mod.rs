@@ -53,6 +53,10 @@ const ASSIGN_OPS: [&str; 6] = ["=", "+=", "-=", "*=", "/=", "%="];
 pub fn generate(seed: u64) -> String {
     let mut rec_rng = Rng::new(seed ^ 0xD1B5_4A32_D192_ED03);
     let with_recursion = rec_rng.chance(4);
+    let mut interp_rng = Rng::new(seed ^ 0x51A7_5EED);
+    let with_interp = interp_rng.chance(4);
+    let with_interp_const = with_interp && interp_rng.chance(2);
+    let interp_const_value = interp_rng.below(100) as i32;
     let mut g = Gen {
         rng: Rng::new(seed),
         next_local: 0,
@@ -68,6 +72,9 @@ pub fn generate(seed: u64) -> String {
     let mut out = String::new();
     out.push_str(&format!("// generated random program, seed {seed}\n"));
     out.push_str("#[load]\nfn init() {\n    run \"scoreboard objectives add g dummy\";\n}\n\n");
+    if with_interp_const {
+        out.push_str(&format!("const GK: int = {interp_const_value};\n\n"));
+    }
 
     for i in 0..n {
         let params: Vec<String> = (0..g.func_params[i]).map(|p| format!("p{p}")).collect();
@@ -102,6 +109,22 @@ pub fn generate(seed: u64) -> String {
     g.scopes.clear();
     g.scopes.push(Vec::new());
     let mut prelude = g.local_prelude();
+    if with_interp {
+        let ints = g.vars(Kind::Int, false);
+        let x = if ints.is_empty() {
+            let name = g.fresh("x");
+            prelude.push(format!("var {name} = 0;"));
+            g.add_var(name.clone(), Kind::Int, false);
+            name
+        } else {
+            ints[interp_rng.below(ints.len() as u32) as usize].clone()
+        };
+        if with_interp_const {
+            prelude.push(format!("run \"say g {{{x}}} {{GK}}\";"));
+        } else {
+            prelude.push(format!("run \"say g {{{x}}}\";"));
+        }
+    }
     for func in 0..n {
         let argc = g.func_params[func];
         let args: Vec<String> = (0..argc).map(|_| g.int_expr(1)).collect();
