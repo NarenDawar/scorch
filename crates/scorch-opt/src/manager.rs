@@ -4,10 +4,22 @@ use scorch_ir::Module;
 
 use crate::{
     Inline, OptLevel, Pass, Rotate, TailDup, Thread, cfg::SimplifyCfg, dce::Dce, fold::Fold,
-    sccp::Sccp, simplify::Simplify,
+    range::mark_in_bounds, sccp::Sccp, simplify::Simplify,
 };
 
 const MAX_ROUNDS: usize = 8;
+
+fn verify_ir(m: &Module, label: &str) {
+    if verify(m).is_err() {
+        let printed: String = m
+            .funcs
+            .iter()
+            .map(print_function)
+            .collect::<Vec<_>>()
+            .join("\n");
+        panic!("pass {label} broke the IR:\n{printed}");
+    }
+}
 
 pub(crate) fn run(
     m: &mut Module,
@@ -42,21 +54,20 @@ pub(crate) fn run(
             if ran_changed {
                 changed = true;
             }
-            if verify(m).is_err() {
-                let printed: String = m
-                    .funcs
-                    .iter()
-                    .map(print_function)
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                panic!("pass {name} broke the IR:\n{printed}");
-            }
+            verify_ir(m, name);
             if ran_changed {
                 on_change(name, m);
             }
         }
         if !changed {
             break;
+        }
+    }
+    if level != OptLevel::O0 {
+        let changed = mark_in_bounds(m);
+        verify_ir(m, "range");
+        if changed {
+            on_change("range", m);
         }
     }
 }
