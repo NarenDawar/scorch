@@ -4,7 +4,7 @@ use scorch_ir::callgraph::is_recursive_call;
 use scorch_ir::ir::{
     BinOp, BlockCall, BlockId, CmpOp, Function, Inst, InstKind, Terminator, Value,
 };
-use scorch_sema::FuncId;
+use scorch_sema::{ArrayInfo, FuncId};
 use scorch_syntax::span::{SourceMap, Span};
 
 use crate::liveness::Liveness;
@@ -22,6 +22,7 @@ pub struct Ctx<'a> {
     pub consts: &'a mut BTreeSet<i32>,
     pub live: &'a Liveness,
     pub scc: &'a [Option<usize>],
+    pub arrays: &'a [ArrayInfo],
     pub macros: &'a mut BTreeMap<String, Vec<String>>,
     pub macro_next: &'a mut u32,
 }
@@ -348,8 +349,100 @@ fn select_inst(
                 ));
             }
         }
-        InstKind::ArrayLoad { .. } | InstKind::ArrayStore { .. } => {
-            unreachable!("arrays: code generation is the next task")
+        InstKind::ArrayLoad {
+            array,
+            index,
+            in_bounds: _,
+        } => {
+            let Some(d) = inst.result else {
+                return;
+            };
+            if reg_opt(cx, d).is_none() {
+                return;
+            }
+            let info = &cx.arrays[array.0 as usize];
+            let rd = reg(cx, d);
+            if let Some(&c) = consts.get(index) {
+                if c >= 0 && (c as u32) < info.len {
+                    let elem = Names::element(&info.name, c);
+                    out.push(format!(
+                        "scoreboard players operation {rd} {obj} = {elem} {obj}"
+                    ));
+                } else {
+                    out.push(format!("scoreboard players set {rd} {obj} 0"));
+                }
+            } else {
+                let index_holder = reg(cx, *index);
+                let template = format!(
+                    "scoreboard players operation {rd} {obj} = $a.{}.$(v0) {obj}",
+                    info.name
+                );
+                let emitted = macros::emit_macro_call(
+                    cx.names,
+                    cx.fid,
+                    &obj,
+                    cx.macro_next,
+                    &[index_holder],
+                    &template,
+                    MacroCall::Cmd,
+                    out,
+                );
+                cx.macros.insert(emitted.loc, vec![emitted.file_line]);
+            }
+        }
+        InstKind::ArrayStore {
+            array,
+            index,
+            value,
+            in_bounds,
+        } => {
+            let info = &cx.arrays[array.0 as usize];
+            if let Some(&c) = consts.get(index) {
+                if c >= 0 && (c as u32) < info.len {
+                    let elem = Names::element(&info.name, c);
+                    if let Some(&cv) = consts.get(value) {
+                        out.push(format!("scoreboard players set {elem} {obj} {cv}"));
+                    } else {
+                        let rv = reg(cx, *value);
+                        out.push(format!(
+                            "scoreboard players operation {elem} {obj} = {rv} {obj}"
+                        ));
+                    }
+                }
+            } else {
+                let index_holder = reg(cx, *index);
+                let body = if let Some(&cv) = consts.get(value) {
+                    format!(
+                        "scoreboard players set $a.{}.$(v0) {obj} {cv}",
+                        info.name
+                    )
+                } else {
+                    let rv = reg(cx, *value);
+                    format!(
+                        "scoreboard players operation $a.{}.$(v0) {obj} = {rv} {obj}",
+                        info.name
+                    )
+                };
+                let template = if *in_bounds {
+                    body
+                } else {
+                    format!(
+                        "execute if score {index_holder} {obj} matches 0..{} run {body}",
+                        info.len - 1
+                    )
+                };
+                let emitted = macros::emit_macro_call(
+                    cx.names,
+                    cx.fid,
+                    &obj,
+                    cx.macro_next,
+                    &[index_holder],
+                    &template,
+                    MacroCall::Cmd,
+                    out,
+                );
+                cx.macros.insert(emitted.loc, vec![emitted.file_line]);
+            }
         }
         InstKind::RawCmd(parts) => match macros::resolve_raw(parts, consts) {
             RawText::Plain(text) => out.push(text),

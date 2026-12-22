@@ -19,6 +19,7 @@ edge functions for branch arguments.
 | Parameter holder | `$f<id>.p<i>` or `$<name>.arg<i>` (exported) | Entry arguments arrive in fixed holders callable from commands; private holders carry the function id, exported ones use the documented function name. |
 | Return holder | `$f<id>.ret` or `$<name>.ret` (exported) | A call reads the result from a fixed holder; exported functions expose `$<name>.ret` to hand-written commands. |
 | Copy temporary | `$f<id>.t<k>` | Breaks cycles in parallel copies without touching source values already overwritten. `k` restarts at 0 for each copy sequence. |
+| Array element | `$a.<name>.<i>` | Array contents are shared, persistent scores; the `$a.` prefix separates compiler-owned array slots from function-local holders. |
 
 All holder names start with `$` so they read as fake-player compiler slots and
 do not collide with real player names.
@@ -64,6 +65,35 @@ even when its line list is empty. Edge functions are inserted as their own keys.
   copies followed by `function <block>`.
 - **`Return(Some v)`:** `operation $ret O = $v O`. `Return(None)` and
   `Unreachable` emit nothing.
+
+## Arrays
+
+With `O = __<ns>`, an array element is the score `$a.<name>.<i>`.
+
+- **Load function:** directly after `scoreboard objectives add O dummy`, for
+  every declared array in declaration order and every index in ascending order,
+  emit `scoreboard players add $a.<name>.<i> O 0`. This happens at every
+  optimization level, even for unused arrays. New elements start at 0 and
+  existing contents survive reloads and restarts (Q21).
+- **Constant index:** when the index is an `Iconst` and in range, a load is
+  `scoreboard players operation <d> O = $a.<name>.<c> O` and a store is
+  `scoreboard players set $a.<name>.<c> O <const>` for a constant value or
+  `scoreboard players operation $a.<name>.<c> O = <v> O` otherwise. A constant
+  index out of range (possible after inlining) makes a load
+  `scoreboard players set <d> O 0` and makes a store emit nothing.
+- **Run-time index:** each access emits one macro function through
+  `macros::emit_macro_call` with the index holder as `v0`. The load template is
+  `scoreboard players operation <d> O = $a.<name>.$(v0) O`. The store template
+  is
+  `execute if score <index holder> O matches 0..<N-1> run scoreboard players operation $a.<name>.$(v0) O = <v> O`,
+  or `... run scoreboard players set $a.<name>.$(v0) O <const>` for a constant
+  value; when `in_bounds` is true the `execute if score ... run ` prefix is
+  omitted. A run-time read through `operation =` of an out-of-range element
+  reads an unset holder as 0 (Q11); the guard makes a run-time write out of
+  range do nothing.
+- A load whose result has no register (unused at `-O1`/`-O2`) emits nothing.
+  Run-time array macro files are protected from layout and peephole like the
+  other macro files.
 
 ## Parallel copies
 

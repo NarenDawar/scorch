@@ -35,6 +35,13 @@ struct Var {
     assignable: bool,
 }
 
+#[derive(Clone)]
+struct Array {
+    name: String,
+    kind: Kind,
+    len: i32,
+}
+
 struct Gen {
     rng: Rng,
     next_local: u32,
@@ -43,16 +50,38 @@ struct Gen {
     scopes: Vec<Vec<Var>>,
     loop_depth: u32,
     current_ret: bool,
+    arrays: Vec<Array>,
+    array_depth: u32,
 }
 
 const HOLDERS: [&str; 5] = ["#a", "#b", "#c", "#d", "#e"];
 const COMPARE: [&str; 6] = ["==", "!=", "<", "<=", ">", ">="];
 const ARITH: [&str; 5] = ["+", "-", "*", "/", "%"];
 const ASSIGN_OPS: [&str; 6] = ["=", "+=", "-=", "*=", "/=", "%="];
+const MAX_ARRAY_DEPTH: u32 = 2;
 
 pub fn generate(seed: u64) -> String {
     let mut rec_rng = Rng::new(seed ^ 0xD1B5_4A32_D192_ED03);
     let with_recursion = rec_rng.chance(4);
+    let mut arr_rng = Rng::new(seed ^ 0x7F4A_7C15_A55A_1B2C);
+    let with_arrays = arr_rng.chance(2);
+    let mut arrays = Vec::new();
+    if with_arrays {
+        let count = 1 + arr_rng.below(3);
+        for k in 0..count {
+            let kind = if arr_rng.chance(4) {
+                Kind::Bool
+            } else {
+                Kind::Int
+            };
+            let len = 1 + arr_rng.below(8) as i32;
+            arrays.push(Array {
+                name: format!("arr{k}"),
+                kind,
+                len,
+            });
+        }
+    }
     let mut interp_rng = Rng::new(seed ^ 0x51A7_5EED);
     let with_interp = interp_rng.chance(4);
     let with_interp_const = with_interp && interp_rng.chance(2);
@@ -65,6 +94,8 @@ pub fn generate(seed: u64) -> String {
         scopes: Vec::new(),
         loop_depth: 0,
         current_ret: false,
+        arrays,
+        array_depth: 0,
     };
     let n = 1 + g.rng.below(4) as usize;
     g.func_params = (0..n).map(|_| g.rng.below(4) as usize).collect();
@@ -72,6 +103,19 @@ pub fn generate(seed: u64) -> String {
     let mut out = String::new();
     out.push_str(&format!("// generated random program, seed {seed}\n"));
     out.push_str("#[load]\nfn init() {\n    run \"scoreboard objectives add g dummy\";\n}\n\n");
+    if !g.arrays.is_empty() {
+        for array in &g.arrays {
+            let ty = match array.kind {
+                Kind::Int => "int",
+                Kind::Bool => "bool",
+            };
+            out.push_str(&format!(
+                "var {}: [{ty}; {}];\n",
+                array.name, array.len
+            ));
+        }
+        out.push('\n');
+    }
     if with_interp_const {
         out.push_str(&format!("const GK: int = {interp_const_value};\n\n"));
     }
@@ -329,8 +373,60 @@ impl Gen {
         (format!("{pad}for {var} in 0..{bound} {body}"), false)
     }
 
+    fn arrays_of(&self, kind: Kind) -> Vec<(String, i32)> {
+        self.arrays
+            .iter()
+            .filter(|a| a.kind == kind)
+            .map(|a| (a.name.clone(), a.len))
+            .collect()
+    }
+
+    fn array_index(&mut self, len: i32) -> String {
+        match self.rng.below(4) {
+            0 => self.rng.below(len as u32).to_string(),
+            1 => {
+                let vars = self.vars(Kind::Int, false);
+                if vars.is_empty() {
+                    "score(\"#a\", \"g\")".to_string()
+                } else {
+                    vars[self.pick_below(vars.len())].clone()
+                }
+            }
+            2 => {
+                let expr = self.int_expr(1);
+                format!("(({expr}) % {len})")
+            }
+            _ => {
+                let expr = self.int_expr(1);
+                format!("({expr} + score(\"#a\", \"g\"))")
+            }
+        }
+    }
+
+    fn gen_array_write(&mut self, ind: usize) -> String {
+        let pad = "    ".repeat(ind);
+        let idx = self.pick_below(self.arrays.len());
+        let array = self.arrays[idx].clone();
+        let index = self.array_index(array.len);
+        let (op, expr) = match array.kind {
+            Kind::Int => {
+                let op = ASSIGN_OPS[self.pick_below(ASSIGN_OPS.len())];
+                let expr = self.int_expr(2);
+                (op, expr)
+            }
+            Kind::Bool => {
+                let expr = self.bool_expr(2);
+                ("=", expr)
+            }
+        };
+        format!("{pad}{}[{}] {op} {expr};\n", array.name, index)
+    }
+
     fn gen_simple(&mut self, ind: usize) -> String {
         let pad = "    ".repeat(ind);
+        if !self.arrays.is_empty() && self.rng.chance(3) {
+            return self.gen_array_write(ind);
+        }
         match self.rng.below(6) {
             0 | 1 => {
                 let vars = self.vars(Kind::Int, true);
@@ -372,6 +468,17 @@ impl Gen {
     }
 
     fn int_atom(&mut self) -> String {
+        let int_arrays = self.arrays_of(Kind::Int);
+        if !int_arrays.is_empty()
+            && self.array_depth < MAX_ARRAY_DEPTH
+            && self.rng.chance(4)
+        {
+            let (name, len) = int_arrays[self.pick_below(int_arrays.len())].clone();
+            self.array_depth += 1;
+            let index = self.array_index(len);
+            self.array_depth -= 1;
+            return format!("{name}[{index}]");
+        }
         let literals = [
             "0",
             "1",
@@ -448,6 +555,17 @@ impl Gen {
     }
 
     fn bool_atom(&mut self) -> String {
+        let bool_arrays = self.arrays_of(Kind::Bool);
+        if !bool_arrays.is_empty()
+            && self.array_depth < MAX_ARRAY_DEPTH
+            && self.rng.chance(4)
+        {
+            let (name, len) = bool_arrays[self.pick_below(bool_arrays.len())].clone();
+            self.array_depth += 1;
+            let index = self.array_index(len);
+            self.array_depth -= 1;
+            return format!("{name}[{index}]");
+        }
         match self.rng.below(5) {
             0 => "true".to_string(),
             1 => "false".to_string(),

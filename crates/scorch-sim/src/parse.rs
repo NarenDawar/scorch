@@ -612,4 +612,17 @@ mod tests {
     fn negative_add_is_parse_error() {
         assert!(parse_line("scoreboard players add $a v -1").is_err());
     }
+
+    #[test]
+    fn parses_array_element_holder() {
+        assert_eq!(
+            parse_line("scoreboard players operation $d __d = $a.x.-5 __d")
+                .unwrap(),
+            Some(Cmd::Op(
+                h("$d", "__d"),
+                OpKind::Assign,
+                h("$a.x.-5", "__d")
+            ))
+        );
+    }
 }

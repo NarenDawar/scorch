@@ -219,6 +219,48 @@ fn programs() {
 }
 
 #[test]
+fn array_hidden_write() {
+    let source = r##"
+#[load]
+fn init() {
+    run "scoreboard objectives add res dummy";
+}
+
+var a: [int; 4];
+
+export fn main() {
+    a[0] = 5;
+    let x = a[0];
+    run "function t:bump";
+    let y = a[0];
+    score("#x", "res") = x;
+    score("#y", "res") = y;
+}
+
+export fn bump() {
+    a[0] += 1;
+}
+"##;
+    for level in LEVELS {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("main.sco"), source).unwrap();
+        let (pack, _) = compile_dir(&src, "t", level).expect("hidden write compiles");
+        let pack_dir = tmp.path().join("pack");
+        pack.write_to(&pack_dir).unwrap();
+        let loaded = load_pack(&pack_dir).unwrap();
+        let mut machine = Machine::new(loaded);
+        machine.chain_limit = CHAIN_LIMIT;
+        machine.run_tag("minecraft:load").expect("load tag");
+        machine.call("t:main").expect("main");
+        assert_eq!(machine.score("#x", "res"), Some(5), "{level:?}");
+        assert_eq!(machine.score("#y", "res"), Some(6), "{level:?}");
+        assert_eq!(machine.score("$a.a.0", "__t"), Some(6), "{level:?}");
+    }
+}
+
+#[test]
 fn example_sum_squares() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")

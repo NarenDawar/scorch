@@ -85,4 +85,8 @@ impl Names {
             format!("$c.m{}", -(n as i64))
         }
     }
+
+    pub fn element(array_name: &str, index: i32) -> String {
+        format!("$a.{array_name}.{index}")
+    }
 }
