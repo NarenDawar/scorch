@@ -23,6 +23,9 @@ cargo run -p scorch-cli -- run examples/sum_squares main
 prints the result (if the function returns a value), the executed command count
 and any raw commands.
 
+`examples/arena` is a complete game: a wave-survival arena with a boss bar, a score
+list and rewards. Its README explains how to play it.
+
 ## Calling exported functions from commands
 
 With a pack namespace `demo`, hand-written commands call an exported function by
