@@ -353,8 +353,10 @@ fn o2_programs_and_benches_agree_with_real_game() {
         let stem = program.file_stem().unwrap().to_str().unwrap().to_string();
         let src = tmp.path().join("src").join(&stem);
         fs::create_dir_all(&src).unwrap();
-        fs::copy(&program, src.join(format!("{stem}.sco"))).unwrap();
         let ns = format!("p_{stem}");
+        // Programs that call their own functions by name use the e2e namespace `t`.
+        let source = text.replace("function t:", &format!("function {ns}:"));
+        fs::write(src.join(format!("{stem}.sco")), source).unwrap();
         // Headers name the e2e namespace's objective (`__t`); here it is `__<ns>`.
         let spec = spec.with_objective("__t", &format!("__{ns}"));
         let pack_dir = write_pack(&src, &ns, OptLevel::O2, tmp.path());

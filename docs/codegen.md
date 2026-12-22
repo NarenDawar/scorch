@@ -122,6 +122,14 @@ With `O = __<ns>`, an array element is the score `$a.<name>.<i>`.
   refuses when a condition with a marker or `$a.` element and a command writing
   that array's element could alias, and with two commands when the first writes
   a register in the condition or one of its markers.
+- **Store before the loop test:** as the last step, a jump back
+  `execute C run return run function H`, where `H` only stores one index and
+  calls the loop body macro, becomes the store followed by
+  `execute C run return run function <body> with storage S m`. This saves the
+  call of `H` in every iteration and wastes one store when the loop ends.
+- **Known elements (`forward.rs`, `-O2`):** a load of an element whose value is
+  known from an earlier load or store is dropped, also across blocks that have
+  exactly one way in.
 - **Operand fusion (`fuse.rs`, `-O1`/`-O2`):** a load with exactly one use, in
   the same block, with no possible change of the element in between (a store
   that may alias, `run`, `test`, a call to an impure function) gets no

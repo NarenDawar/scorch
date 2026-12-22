@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use scorch_ir::cfg_utils::{predecessors, reverse_postorder};
 use scorch_ir::{Function, InstKind, Module, Value};
 use scorch_sema::{ArrayId, ArrayInfo};
 
@@ -43,6 +44,8 @@ fn definitely_different(a: IndexKey, b: IndexKey) -> bool {
     matches!((a, b), (IndexKey::Const(x), IndexKey::Const(y)) if x != y)
 }
 
+type Known = HashMap<(ArrayId, IndexKey), Value>;
+
 struct PendingStore {
     pos: usize,
     array: ArrayId,
@@ -51,11 +54,20 @@ struct PendingStore {
 
 fn forward_function(f: &mut Function, arrays: &[ArrayInfo], pure: &[bool]) -> bool {
     let consts = const_map(f);
+    let preds = predecessors(f);
     let mut changed = false;
-    for bi in 0..f.blocks.len() {
-        if forward_block(f, bi, arrays, pure, &consts) {
-            changed = true;
-        }
+    // What is known at the end of each finished block. A block entered by a single
+    // edge starts with what its predecessor knew.
+    let mut at_end: Vec<Option<Known>> = vec![None; f.blocks.len()];
+    for b in reverse_postorder(f) {
+        let bi = b.0 as usize;
+        let known = match preds[bi][..] {
+            [p] if bi != 0 => at_end[p.0 as usize].clone().unwrap_or_default(),
+            _ => Known::new(),
+        };
+        let (block_changed, known) = forward_block(f, bi, known, arrays, pure, &consts);
+        changed |= block_changed;
+        at_end[bi] = Some(known);
     }
     changed
 }
@@ -63,13 +75,13 @@ fn forward_function(f: &mut Function, arrays: &[ArrayInfo], pure: &[bool]) -> bo
 fn forward_block(
     f: &mut Function,
     bi: usize,
+    mut known: Known,
     arrays: &[ArrayInfo],
     pure: &[bool],
     consts: &HashMap<Value, i32>,
-) -> bool {
+) -> (bool, Known) {
     let len = f.blocks[bi].insts.len();
     let mut deleted = vec![false; len];
-    let mut known: HashMap<(ArrayId, IndexKey), Value> = HashMap::new();
     let mut pending: Vec<PendingStore> = Vec::new();
     let mut changed = false;
     for ii in 0..len {
@@ -149,7 +161,7 @@ fn forward_block(
             keep
         });
     }
-    changed
+    (changed, known)
 }
 
 #[cfg(test)]
@@ -273,6 +285,47 @@ export fn f(i: int) -> int {
         assert_eq!(loads(&after, "f"), 1);
         let results = assert_same_behavior(&before, &after, &[("setup", &[]), ("f", &[1])], &[], &[]);
         assert_eq!(results.last(), Some(&Ok(Some(44))));
+    }
+
+    #[test]
+    fn known_elements_reach_blocks_with_one_way_in() {
+        let (before, after, changed) = compile_and_forward(
+            r#"
+var a: [int; 4];
+
+export fn setup() {
+    a[1] = 5;
+}
+
+export fn f(i: int) -> int {
+    var r = 0;
+    if a[i] > 3 {
+        r = a[i];
+    }
+    return r + a[i];
+}
+
+export fn looped(i: int) -> int {
+    var r = 0;
+    var n = 0;
+    while n < 3 {
+        r += a[i];
+        a[i] = n;
+        n += 1;
+    }
+    return r;
+}
+"#,
+        );
+        assert!(changed);
+        // The load inside the `if` is known; after the join it is loaded again.
+        assert_eq!(loads(&before, "f"), 3);
+        assert_eq!(loads(&after, "f"), 2);
+        assert_eq!(loads(&after, "looped"), loads(&before, "looped"));
+        for i in [-1, 0, 1, 4] {
+            let calls: [(&str, &[i32]); 3] = [("setup", &[]), ("f", &[i]), ("looped", &[i])];
+            assert_same_behavior(&before, &after, &calls, &[], &[]);
+        }
     }
 
     #[test]
