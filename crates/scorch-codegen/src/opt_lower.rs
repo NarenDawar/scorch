@@ -14,7 +14,7 @@ use crate::layout::layout_function;
 use crate::liveness::Liveness;
 use crate::macroize;
 use crate::names::Names;
-use crate::peephole;
+use crate::{peephole, slots};
 use crate::regalloc::{allocate, check_alloc};
 
 pub fn lower_module_opt(
@@ -112,6 +112,8 @@ pub(crate) fn lower_module_opt_with_scc(
         macroize::macroize(&mut out, ns, &obj);
         peephole::finish(&mut out, &protected);
     }
+    slots::reuse_slots(&mut out, &protected, &crate::lower::storage_id(&obj));
+    slots::remove_dead_writes(&mut out);
     (out, consts)
 }
 

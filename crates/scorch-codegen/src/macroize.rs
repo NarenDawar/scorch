@@ -62,7 +62,7 @@ fn collect_written(command: &str, out: &mut Vec<String>) {
     out.extend(execute_store_holders(command));
 }
 
-fn written_holders(line: &str) -> Vec<String> {
+pub(crate) fn written_holders(line: &str) -> Vec<String> {
     let mut out = Vec::new();
     collect_written(line, &mut out);
     let mut rest = line;

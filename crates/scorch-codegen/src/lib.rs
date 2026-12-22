@@ -13,6 +13,7 @@ pub mod names;
 pub mod opt_lower;
 pub mod peephole;
 pub mod regalloc;
+mod slots;
 
 pub use lower::lower_module;
 pub use names::Names;

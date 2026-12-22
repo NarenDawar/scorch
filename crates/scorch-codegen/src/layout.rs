@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use scorch_ir::cfg_utils::reverse_postorder;
+use scorch_ir::cfg_utils::{predecessors, reverse_postorder};
+use scorch_ir::dom::{dominates, idoms};
 use scorch_ir::ir::{BlockId, Function, Terminator};
 use scorch_sema::FuncId;
 
@@ -23,6 +24,52 @@ struct EmitCtx<'a> {
     selected: &'a BTreeMap<BlockId, SelBlock>,
     inline: BTreeSet<BlockId>,
     if_conv: BTreeMap<BlockId, Vec<String>>,
+    /// Branches whose `then` side falls through and whose `else` side jumps.
+    flipped: BTreeSet<BlockId>,
+}
+
+/// Swaps the outcome of an `execute` condition. Only a single score test can be
+/// negated by its first word: a raw test may hold several chained conditions.
+fn negate(cond: &str) -> Option<String> {
+    let tokens: Vec<&str> = cond.split_whitespace().collect();
+    if tokens.get(1) != Some(&"score")
+        || !(tokens.len() == 6 && tokens[4] == "matches" || tokens.len() == 7)
+    {
+        return None;
+    }
+    if let Some(rest) = cond.strip_prefix("if ") {
+        Some(format!("unless {rest}"))
+    } else {
+        cond.strip_prefix("unless ").map(|rest| format!("if {rest}"))
+    }
+}
+
+/// For every block, the number of loops around it.
+fn loop_depths(f: &Function) -> Vec<u32> {
+    let doms = idoms(f);
+    let preds = predecessors(f);
+    let mut depth = vec![0; f.blocks.len()];
+    let reachable = reverse_postorder(f);
+    for &header in &reachable {
+        let mut body = BTreeSet::from([header]);
+        let mut work: Vec<BlockId> = preds[header.0 as usize]
+            .iter()
+            .copied()
+            .filter(|p| reachable.contains(p) && dominates(&doms, header, *p))
+            .collect();
+        if work.is_empty() {
+            continue;
+        }
+        while let Some(b) = work.pop() {
+            if body.insert(b) {
+                work.extend(preds[b.0 as usize].iter().filter(|p| reachable.contains(p)));
+            }
+        }
+        for b in body {
+            depth[b.0 as usize] += 1;
+        }
+    }
+    depth
 }
 
 fn is_command(line: &str) -> bool {
@@ -115,7 +162,7 @@ fn convertible_then(
         let plain_score = matches!(tokens.first(), Some(&"if") | Some(&"unless"))
             && tokens.get(1) == Some(&"score")
             && (tokens.len() == 6 && tokens[4] == "matches"
-                || tokens.len() == 8 && matches!(tokens[4], "<" | "<=" | "=" | ">" | ">="));
+                || tokens.len() == 7 && matches!(tokens[4], "<" | "<=" | "=" | ">" | ">="));
         let aliasing = |h: &str| h.starts_with('@') || h == "*";
         let write_aliases = commands
             .iter()
@@ -220,6 +267,25 @@ pub fn layout_function(
             inline.insert(b);
         }
     }
+    // A side that stays in the loop falls through when the other side leaves it.
+    let depth = loop_depths(f);
+    let mut flipped = BTreeSet::new();
+    for (&p, block) in selected {
+        let SelTerm::Branch { cond, then, els } = &block.term else {
+            continue;
+        };
+        if !if_conv.contains_key(&p)
+            && depth[then.0.0 as usize] > depth[els.0.0 as usize]
+            && effective_incoming
+                .get(&then.0)
+                .is_some_and(|edges| edges.len() == 1)
+            && negate(cond).is_some()
+        {
+            flipped.insert(p);
+            inline.insert(then.0);
+            inline.remove(&els.0);
+        }
+    }
     let ctx = EmitCtx {
         fid,
         names,
@@ -227,6 +293,7 @@ pub fn layout_function(
         selected,
         inline,
         if_conv,
+        flipped,
     };
     for b in reachable {
         if ctx.inline.contains(&b) || suppressed.contains(&b) {
@@ -276,6 +343,11 @@ fn emit_block(
             }
         }
         SelTerm::Branch { cond, then, els } => {
+            let negated = negate(cond).filter(|_| ctx.flipped.contains(&b));
+            let (cond, then, els) = match &negated {
+                Some(negated) => (negated, els, then),
+                None => (cond, then, els),
+            };
             if let Some(commands) = ctx.if_conv.get(&b) {
                 for cmd in commands {
                     lines.push(format!("execute {cond} run {cmd}"));
