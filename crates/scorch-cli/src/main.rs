@@ -11,7 +11,7 @@ use scorch_sim::machine::Machine;
 use scorch_sim::pack::load_pack;
 
 #[derive(Parser)]
-#[command(name = "scorch", about = "Scorch compiler and simulator")]
+#[command(name = "scorch", version, about = "Scorch compiler and simulator")]
 struct Cli {
     #[command(subcommand)]
     command: Command,

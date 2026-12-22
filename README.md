@@ -51,7 +51,21 @@ scoreboard players set #result test 285
 
 ## Quick start
 
-You need [Rust](https://rustup.rs) and Minecraft Java 26.4.1.
+**Just play the example game:** put
+[arena-datapack.zip](https://github.com/NarenDawar/scorch/releases/latest/download/arena-datapack.zip)
+in the `datapacks` folder of a Minecraft Java 26.4.1 world, run `/reload`, and start with
+`/trigger arena.play`. [Arena](examples/arena) is a ten-wave survival game written
+entirely in Scorch.
+
+**Write your own on Windows:** unpack
+[scorch-windows-x64.zip](https://github.com/NarenDawar/scorch/releases/latest/download/scorch-windows-x64.zip),
+open a terminal in that folder, and compile an example:
+
+```powershell
+.\scorch build examples\arena -o out\arena --ns arena
+```
+
+**Build from source** with [Rust](https://rustup.rs), on any system:
 
 ```sh
 git clone https://github.com/NarenDawar/scorch
@@ -59,11 +73,7 @@ cd scorch
 cargo run --release -p scorch-cli -- build examples/arena -o out/arena --ns arena
 ```
 
-Copy `out/arena` into your world's `datapacks` folder, run `/reload`, and start with
-`/trigger arena.play`. That is [Arena](examples/arena), a ten-wave survival game written
-entirely in Scorch.
-
-To try a function without the game:
+To try a function without the game, use `run` instead of `build`:
 
 ```sh
 cargo run --release -p scorch-cli -- run examples/sum_squares main

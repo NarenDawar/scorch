@@ -120,3 +120,14 @@ cargo test -p scorch-mc --test realgame -- --ignored --test-threads=1
 
 Status: **passing** on Minecraft Java 26.4.1 (2026-12-22). All expectations match both the
 expected values and the simulator.
+
+## Making a release
+
+Set the version in `crates/scorch-cli/Cargo.toml`, then on Windows with Python 3 run:
+
+```sh
+python scripts/release.py
+```
+
+It writes the two release downloads to `target/release-files`. Keep their names: the
+README links to them.
