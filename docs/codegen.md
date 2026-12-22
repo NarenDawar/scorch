@@ -123,10 +123,10 @@ With `O = __<ns>`, an array element is the score `$a.<name>.<i>`.
   that array's element could alias, and with two commands when the first writes
   a register in the condition or one of its markers.
 - **Store before the loop test:** as the last step, a jump back
-  `execute C run return run function H`, where `H` only stores one index and
-  calls the loop body macro, becomes the store followed by
+  `execute C run return run function H`, where `H` only stores one or two indexes
+  and calls the loop body macro, becomes the stores followed by
   `execute C run return run function <body> with storage S m`. This saves the
-  call of `H` in every iteration and wastes one store when the loop ends.
+  call of `H` in every iteration and wastes the stores when the loop ends.
 - **Known elements (`forward.rs`, `-O2`):** a load of an element whose value is
   known from an earlier load or store is dropped, also across blocks that have
   exactly one way in.
@@ -370,3 +370,34 @@ every `#[load]`/`#[tick]` function, and `<ns>:__/load`.
    `function <name>` token.
 8. Collapse each run of consecutive `#` comment lines into the last line of the
    run and drop comment lines after the last command of a file.
+
+### Loop variables
+
+- **Stepped values (`strength.rs`, `-O2`, after range analysis):** for a loop
+  variable `i` that moves by a constant `c`, a value `k*i + b` computed in every
+  iteration becomes its own loop variable that moves by `k*c`. `i - c` used as an
+  array index becomes "the previous `i`", which needs no arithmetic at all. A block
+  after the loop that recomputes such an index takes the existing value when every
+  way in has it.
+- **Early copies (`early_copy.rs`):** when a loop passes `y` on as the next `x`, `y`
+  is copied right after the last use of the old `x`, so the next `y` can be computed
+  in place.
+- **Fall-through (`layout.rs`):** if one side of a branch stays in the loop and the
+  other leaves it, the side that stays follows directly and the other one jumps. The
+  condition is negated for that, which is only done for a single score test.
+
+### Copies and macro arguments
+
+After the peephole these passes repeat until nothing changes (at most 8 rounds).
+They only touch private holders: `$f<n>.r<m>`, `.t<m>`, `.p<m>` and `.ret`.
+`textflow.rs` computes which of them are read later, across files. Any command that
+could run an unknown function makes them forget what they know.
+
+- **`copies.rs`:** reads the original instead of its copy. For `T = R` where `R` is
+  not read later, computes the value in `T` directly; `R += T`, `T = R` becomes
+  `T += R` (also `*=`, `<`, `>`).
+- **`slots.rs`:** knows which registers each macro argument `m.v<k>` equals. A store
+  of a value the slot already holds is dropped, and one whose value is in another
+  slot becomes `data modify storage S m.v<k> set from storage S m.v<j>` (1 command
+  instead of 2).
+- Writes of private holders nobody reads are removed.

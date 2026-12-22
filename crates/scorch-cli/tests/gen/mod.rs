@@ -214,10 +214,74 @@ pub fn generate(seed: u64) -> String {
             );
         }
     }
+    let mut step_rng = Rng::new(seed ^ 0x3C6E_F372_FE94_F82B);
+    if step_rng.chance(3) {
+        let int_array = g.arrays_of(Kind::Int).into_iter().next();
+        prelude.extend(stepped_loop(&mut step_rng, int_array));
+    }
+    if step_rng.chance(5) {
+        prelude.push(format!(
+            "score(\"#e\", \"g\") = twice0({}, score(\"#a\", \"g\"));",
+            step_rng.below(8)
+        ));
+        let join = ["x + y", "x - y", "y - x", "x * 3 + y", "y + n"][step_rng.below(5) as usize];
+        let arg = ["a", "a + n", "x", "n - x"][step_rng.below(4) as usize];
+        helpers.push_str(&format!(
+            "\nfn twice0(n: int, a: int) -> int {{\n    if n <= 1 {{\n        return n + a;\n    }}\n    let x = twice0(n - 1, a);\n    let y = twice0(n - 2, {arg});\n    return {join};\n}}\n"
+        ));
+    }
     let (body, _) = g.gen_block(2, 0, &prelude);
     out.push_str(&format!("export fn main() {body}"));
     out.push_str(&helpers);
     out
+}
+
+/// A loop whose variable `s` moves by a constant, with values and indexes computed
+/// from it inside and after the loop.
+fn stepped_loop(rng: &mut Rng, array: Option<(String, i32)>) -> Vec<String> {
+    let step = [-3, -2, -1, -1, -1, 1, 1, 2][rng.below(8) as usize];
+    let trips = rng.below(9) as i32;
+    let end = rng.below(4) as i32 - 1;
+    let outer = rng.chance(2);
+    let start = end - step * trips;
+    let test = if step < 0 { ">" } else { "<" };
+    let offset = |rng: &mut Rng| match rng.below(4) {
+        0 => rng.below(5) as i32 - 2,
+        _ => -step,
+    };
+    let factor = [3, -4, 7, 1_000_000_007, 1, -1][rng.below(6) as usize];
+    let shift = rng.below(20) as i32 - 10;
+    let mut lines = vec!["var acc = score(\"#b\", \"g\");".to_string()];
+    let mut cond = format!("s {test} {end}");
+    let mut body = vec![format!("acc += s * {factor} + {shift};")];
+    let mut after = vec!["acc += s;".to_string()];
+    if let Some((name, _)) = &array {
+        let op = ["=", "+=", "-="][rng.below(3) as usize];
+        let write = format!("{name}[s + {}] {op} {name}[s];", offset(rng));
+        body.insert(rng.below(2) as usize, write);
+        if rng.chance(2) {
+            cond.push_str(&format!(" && {name}[s] < acc"));
+        }
+        after.push(format!("{name}[s + {}] = acc;", offset(rng)));
+    }
+    if rng.chance(3) {
+        body.push("if acc % 3 == 0 { break; }".to_string());
+    }
+    body.push(format!("s += {step};"));
+    let inner = if outer { format!("{start} + o") } else { start.to_string() };
+    if outer {
+        lines.push("for o in 0..3 {".to_string());
+    }
+    lines.push(format!("var s = {inner};"));
+    lines.push(format!("while {cond} {{"));
+    lines.extend(body);
+    lines.push("}".to_string());
+    lines.extend(after);
+    if outer {
+        lines.push("}".to_string());
+    }
+    lines.push("score(\"#d\", \"g\") = acc;".to_string());
+    lines
 }
 
 fn insert_before_closing_brace(mut body: String, line: &str) -> String {

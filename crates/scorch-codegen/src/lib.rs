@@ -1,4 +1,5 @@
 pub mod cost;
+mod copies;
 mod early_copy;
 mod early_index;
 pub mod emit;
@@ -13,6 +14,8 @@ pub mod names;
 pub mod opt_lower;
 pub mod peephole;
 pub mod regalloc;
+mod slots;
+mod textflow;
 
 pub use lower::lower_module;
 pub use names::Names;

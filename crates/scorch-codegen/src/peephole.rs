@@ -39,16 +39,16 @@ fn callees(line: &str) -> impl Iterator<Item = &str> {
 }
 
 /// A loop over an array ends with `execute C run return run function H`, where `H`
-/// only stores the index and calls the loop body macro. Storing before the test and
+/// only stores one or two indexes and calls the loop body macro. Storing before the test and
 /// calling the macro directly saves the call of `H` in every iteration. It wastes
 /// the store when the loop ends, so this is only done for jumps back to a macro that
-/// is still running, and only for a single index.
+/// is still running, and not for more indexes.
 fn store_before_loop_test(
     files: &mut BTreeMap<String, Vec<String>>,
     protected: &BTreeSet<String>,
 ) {
     const JUMP: &str = " run return run function ";
-    let mut edits: Vec<(String, usize, String, String)> = Vec::new();
+    let mut edits: Vec<(String, usize, Vec<String>, String)> = Vec::new();
     let mut seen = BTreeSet::new();
     for root in protected {
         // Depth-first over calls; `path` holds the files being visited.
@@ -76,14 +76,18 @@ fn store_before_loop_test(
                         .flatten()
                         .filter(|l| is_command(l))
                         .collect();
-                    if let [store, call] = body[..]
-                        && store.starts_with("execute store result storage ")
+                    if let [stores @ .., call] = &body[..]
+                        && matches!(stores.len(), 1 | 2)
+                        && stores
+                            .iter()
+                            .all(|l| l.starts_with("execute store result storage "))
                         && call.starts_with("function ")
                         && call.contains(" with storage ")
                         && callees(call).all(|g| path.iter().any(|(p, _)| p == g))
                     {
                         let jump = format!("{test} run return run {call}");
-                        edits.push((name.clone(), i, store.clone(), jump));
+                        let stores = stores.iter().map(|l| l.to_string()).collect();
+                        edits.push((name.clone(), i, stores, jump));
                     }
                 }
             }
@@ -97,10 +101,10 @@ fn store_before_loop_test(
         }
     }
     edits.sort_by(|a, b| b.1.cmp(&a.1));
-    for (name, i, store, jump) in edits {
+    for (name, i, stores, jump) in edits {
         let lines = files.get_mut(&name).expect("edited file exists");
         lines[i] = jump;
-        lines.insert(i, store);
+        lines.splice(i..i, stores);
     }
 }
 

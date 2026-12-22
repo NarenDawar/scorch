@@ -1,59 +1,93 @@
 use scorch_ir::cfg_utils::reverse_postorder;
-use scorch_ir::ir::{Block, Function, Inst, InstKind, Terminator, Value};
+use scorch_ir::ir::{BlockCall, BlockId, Function, Inst, InstKind, Terminator, Value};
 
 use crate::liveness::{inst_uses, Liveness};
 
+/// When a block passes one of a loop's variables on as another one (`y` becomes `x`)
+/// and then computes the next `x`, copies `x` as soon as the old `y` is no longer
+/// needed. The next `x` can then be computed in place.
 pub fn early_arg_copies(f: &mut Function) {
+    // Copies are only used inside their block, so this stays right for the others.
     let live = Liveness::compute(f);
-    let reachable = reverse_postorder(f);
-    for bid in reachable {
-        let b = bid.0 as usize;
-        let (target, args) = match &f.blocks[b].term {
-            Terminator::Jump(call) => (call.block, call.args.clone()),
-            _ => continue,
+    for bid in reverse_postorder(f) {
+        for else_edge in [false, true] {
+            copy_edge_args(f, &live, bid, else_edge);
+        }
+    }
+}
+
+fn edge(term: &mut Terminator, else_edge: bool) -> Option<&mut BlockCall> {
+    match term {
+        Terminator::Jump(call) if !else_edge => Some(call),
+        Terminator::Branch { then, .. } if !else_edge => Some(then),
+        Terminator::Branch { els, .. } if else_edge => Some(els),
+        _ => None,
+    }
+}
+
+fn copy_edge_args(f: &mut Function, live: &Liveness, bid: BlockId, else_edge: bool) {
+    let b = bid.0 as usize;
+    let Some(call) = edge(&mut f.blocks[b].term, else_edge).cloned() else {
+        return;
+    };
+    let other = edge(&mut f.blocks[b].term, !else_edge).cloned();
+    let passed_to_other = |v: Value| other.as_ref().is_some_and(|other| other.args.contains(&v));
+    let read_in_other =
+        |v: Value| other.as_ref().is_some_and(|other| live.live_in(other.block).contains(&v));
+    let params = f.blocks[call.block.0 as usize].params.clone();
+    if params.len() != call.args.len() {
+        return;
+    }
+    let mut copies = Vec::new();
+    for (i, (&p, &v)) in params.iter().zip(&call.args).enumerate() {
+        let insts = &f.blocks[b].insts;
+        let uses = |inst: &Inst, v: Value| inst_uses(&inst.kind).contains(&v);
+        // The first place where the old value of `p` is not needed any more.
+        let at = if live.live_in(bid).contains(&p) {
+            insts.iter().rposition(|inst| uses(inst, p)).map_or(0, |i| i + 1)
+        } else {
+            0
         };
-        let params = f.blocks[target.0 as usize].params.clone();
-        if params.len() != args.len() {
-            continue;
+        let is_param = params.contains(&v) && v != p;
+        let occurs_once = call.args.iter().filter(|&&a| a == v).count() == 1;
+        if is_param
+            && occurs_once
+            && !call.args.contains(&p)
+            && !passed_to_other(p)
+            && !read_in_other(p)
+            && !read_in_other(v)
+            && insts[at..].iter().any(|inst| uses(inst, v))
+        {
+            copies.push((at, i, v));
         }
-        let mut actions = Vec::new();
-        for (i, &v) in args.iter().enumerate() {
-            let p = params[i];
-            let is_param = params.contains(&v) && v != p;
-            let occurs_once = args.iter().filter(|&&a| a == v).count() == 1;
-            let p_dead = !live.live_in(bid).contains(&p);
-            let used_here = f.blocks[b]
-                .insts
-                .iter()
-                .any(|inst| inst_uses(&inst.kind).contains(&v));
-            if is_param && occurs_once && p_dead && used_here {
-                actions.push((i, v));
-            }
+    }
+    // From the back, so the earlier positions stay valid.
+    copies.sort_by_key(|&(at, ..)| std::cmp::Reverse(at));
+    for (at, i, v) in copies {
+        let new = Value(f.value_types.len() as u32);
+        f.value_types.push(f.value_types[v.0 as usize]);
+        let block = &mut f.blocks[b];
+        replace_uses(&mut block.insts[at..], v, new);
+        let copy = Inst {
+            result: Some(new),
+            kind: InstKind::Copy(v),
+            span: block.insts[at].span,
+        };
+        block.insts.insert(at, copy);
+        if let Some(call) = edge(&mut block.term, else_edge) {
+            call.args[i] = new;
         }
-        for (inserted, (i, v)) in actions.into_iter().enumerate() {
-            let ty = f.value_types[v.0 as usize];
-            let new = Value(f.value_types.len() as u32);
-            f.value_types.push(ty);
-            let span = f.blocks[b].insts[0].span;
-            replace_uses_in_block(&mut f.blocks[b], v, new);
-            let block = &mut f.blocks[b];
-            block.insts.insert(
-                inserted,
-                Inst {
-                    result: Some(new),
-                    kind: InstKind::Copy(v),
-                    span,
-                },
-            );
-            if let Terminator::Jump(call) = &mut block.term {
-                call.args[i] = new;
+        // The copy serves the other way out too, so the original ends here.
+        for arg in edge(&mut block.term, !else_edge).into_iter().flat_map(|c| &mut c.args) {
+            if *arg == v {
+                *arg = new;
             }
         }
     }
 }
 
-fn replace_uses_in_block(block: &mut Block, old: Value, new: Value) {
-    for inst in &mut block.insts {
+fn replace_uses(insts: &mut [Inst], old: Value, new: Value) {
+    for inst in insts {
         match &mut inst.kind {
             InstKind::Iconst(_) | InstKind::ScoreLoad { .. } => {}
             InstKind::RawCmd(parts) | InstKind::RawTest(parts) => {

@@ -14,7 +14,7 @@ use crate::layout::layout_function;
 use crate::liveness::Liveness;
 use crate::macroize;
 use crate::names::Names;
-use crate::peephole;
+use crate::{copies, peephole, slots, textflow};
 use crate::regalloc::{allocate, check_alloc};
 
 pub fn lower_module_opt(
@@ -111,6 +111,16 @@ pub(crate) fn lower_module_opt_with_scc(
     if !m.arrays.is_empty() {
         macroize::macroize(&mut out, ns, &obj);
         peephole::finish(&mut out, &protected);
+    }
+    let storage = crate::lower::storage_id(&obj);
+    for _ in 0..8 {
+        let before = out.clone();
+        copies::merge_copies(&mut out);
+        slots::reuse_slots(&mut out, &protected, &storage);
+        textflow::remove_dead_writes(&mut out);
+        if out == before {
+            break;
+        }
     }
     (out, consts)
 }
