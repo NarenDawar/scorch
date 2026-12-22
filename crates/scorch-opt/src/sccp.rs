@@ -88,10 +88,11 @@ fn eval_inst(kind: &InstKind, values: &[Lat]) -> Option<Lat> {
             Lat::Top => Lat::Top,
         }),
         InstKind::Copy(a) => Some(lat(*a)),
-        InstKind::Call(..) | InstKind::ScoreLoad { .. } | InstKind::RawTest(_) => {
-            Some(Lat::Bottom)
-        }
-        InstKind::ScoreStore { .. } | InstKind::RawCmd(_) => None,
+        InstKind::Call(..)
+        | InstKind::ScoreLoad { .. }
+        | InstKind::ArrayLoad { .. }
+        | InstKind::RawTest(_) => Some(Lat::Bottom),
+        InstKind::ScoreStore { .. } | InstKind::ArrayStore { .. } | InstKind::RawCmd(_) => None,
     }
 }
 
@@ -101,6 +102,8 @@ fn is_volatile(kind: &InstKind) -> bool {
         InstKind::Call(..)
             | InstKind::ScoreLoad { .. }
             | InstKind::ScoreStore { .. }
+            | InstKind::ArrayLoad { .. }
+            | InstKind::ArrayStore { .. }
             | InstKind::RawCmd(_)
             | InstKind::RawTest(_)
     )

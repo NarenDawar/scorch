@@ -65,6 +65,28 @@ fn inst_kind_text(kind: &InstKind) -> String {
         InstKind::ScoreStore { holder, obj, value } => {
             format!("score_store {holder:?} {obj:?}, {}", value_name(*value))
         }
+        InstKind::ArrayLoad {
+            array,
+            index,
+            in_bounds,
+        } => {
+            let flag = if *in_bounds { " in_bounds" } else { "" };
+            format!("array_load a{}[{}]{flag}", array.0, value_name(*index))
+        }
+        InstKind::ArrayStore {
+            array,
+            index,
+            value,
+            in_bounds,
+        } => {
+            let flag = if *in_bounds { " in_bounds" } else { "" };
+            format!(
+                "array_store a{}[{}], {}{flag}",
+                array.0,
+                value_name(*index),
+                value_name(*value)
+            )
+        }
         InstKind::RawCmd(parts) => format!("raw {:?}", raw_text(parts)),
         InstKind::RawTest(parts) => format!("raw_test {:?}", raw_text(parts)),
     }
@@ -314,6 +336,61 @@ mod tests {
                     ),
                 ],
                 term: Terminator::Return(Some(Value(5))),
+            }],
+        };
+        insta::assert_snapshot!(print_function(&f));
+    }
+
+    #[test]
+    fn prints_array_instructions() {
+        use scorch_sema::ArrayId;
+
+        let f = Function {
+            name: "arrays".to_string(),
+            export: false,
+            tick: false,
+            load: false,
+            ret: Ty::Int,
+            value_types: vec![Ty::Int, Ty::Int, Ty::Int, Ty::Int],
+            blocks: vec![Block {
+                params: vec![Value(0)],
+                insts: vec![
+                    inst(
+                        Some(1),
+                        InstKind::ArrayLoad {
+                            array: ArrayId(0),
+                            index: Value(0),
+                            in_bounds: false,
+                        },
+                    ),
+                    inst(
+                        Some(2),
+                        InstKind::ArrayLoad {
+                            array: ArrayId(0),
+                            index: Value(0),
+                            in_bounds: true,
+                        },
+                    ),
+                    inst(
+                        None,
+                        InstKind::ArrayStore {
+                            array: ArrayId(0),
+                            index: Value(0),
+                            value: Value(1),
+                            in_bounds: false,
+                        },
+                    ),
+                    inst(
+                        None,
+                        InstKind::ArrayStore {
+                            array: ArrayId(1),
+                            index: Value(0),
+                            value: Value(2),
+                            in_bounds: true,
+                        },
+                    ),
+                ],
+                term: Terminator::Return(Some(Value(1))),
             }],
         };
         insta::assert_snapshot!(print_function(&f));

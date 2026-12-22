@@ -58,6 +58,10 @@ pub(crate) fn block_uses_value(block: &Block, value: Value) -> bool {
             InstKind::Neg(a) | InstKind::Not(a) | InstKind::Copy(a) => *a == value,
             InstKind::Call(_, args) => args.contains(&value),
             InstKind::ScoreStore { value: stored, .. } => *stored == value,
+            InstKind::ArrayLoad { index, .. } => *index == value,
+            InstKind::ArrayStore { index, value: stored, .. } => {
+                *index == value || *stored == value
+            }
             InstKind::RawCmd(parts) | InstKind::RawTest(parts) => {
                 RawPart::values(parts).any(|v| v == value)
             }
@@ -102,6 +106,11 @@ fn rewrite_block(block: &mut Block, old: Value, new: Value) {
             InstKind::Neg(a) | InstKind::Not(a) | InstKind::Copy(a) => sub_value(a, old, new),
             InstKind::Call(_, args) => sub_args(args, old, new),
             InstKind::ScoreStore { value, .. } => sub_value(value, old, new),
+            InstKind::ArrayLoad { index, .. } => sub_value(index, old, new),
+            InstKind::ArrayStore { index, value, .. } => {
+                sub_value(index, old, new);
+                sub_value(value, old, new);
+            }
             InstKind::RawCmd(parts) | InstKind::RawTest(parts) => {
                 for part in parts {
                     if let RawPart::Val(v) = part {
@@ -334,6 +343,7 @@ mod tests {
                 blocks,
                 value_types,
             }],
+            arrays: Vec::new(),
         }
     }
 

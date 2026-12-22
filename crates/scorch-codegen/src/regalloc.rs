@@ -99,6 +99,7 @@ pub fn is_immediate_only(f: &Function, v: Value) -> bool {
                 InstKind::Call(_, args) => !args.contains(&v),
                 // isel stores a constant with `scoreboard players set`.
                 InstKind::ScoreStore { .. } => true,
+                InstKind::ArrayLoad { .. } | InstKind::ArrayStore { .. } => true,
                 // Constants interpolated into raw text are spliced as text.
                 InstKind::RawCmd(_) | InstKind::RawTest(_) => true,
                 InstKind::Iconst(_) | InstKind::ScoreLoad { .. } => true,
