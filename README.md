@@ -69,6 +69,27 @@ becomes a macro returning 1 or 0, stored with
 containing `$(` is not escaped in a macro template: it is treated as a macro
 placeholder when the macro runs.
 
+## Recursion
+
+Recursion and mutual recursion work. Only recursive call sites whose caller and
+callee are in the same call-graph cycle save the caller's live scores to
+`storage <ns>:__ s`; every other call keeps static score holders.
+
+```sco
+fn fib(n: int) -> int {
+    if n < 2 {
+        return n;
+    }
+    return fib(n - 1) + fib(n - 2);
+}
+```
+
+## Errors
+
+The diagnostic codes are listed in `docs/errors.md`. Diagnostics include
+optional note and help lines, and "did you mean" suggestions for unknown names
+and functions.
+
 ## End-to-end tests
 
 The programs under `crates/scorch-cli/tests/programs/*.sco` are data-driven tests
@@ -96,8 +117,10 @@ cargo test -p scorch-cli --test e2e
 - `-O1`: constant folding, algebraic simplification, CFG simplification, DCE,
   plus the optimizing back end.
 - `-O2`: adds inlining, sparse conditional constant propagation, branch
-  threading (removes the bool joins `&&` / `||` produce) and tail duplication of
-  tiny return blocks reached with constants (so `return 1` stores `1` directly).
+  threading (removes the bool joins `&&` / `||` produce), tail duplication of
+  tiny return blocks reached with constants (so `return 1` stores `1` directly)
+  and loop rotation (a small loop header is copied onto the loop entry so
+  constants fold there).
 
 The optimizing back end (`-O1`/`-O2`) does:
 
@@ -111,9 +134,11 @@ The optimizing back end (`-O1`/`-O2`) does:
   fused into `execute if score`;
 - block layout with tail-paste of small blocks and loop-header duplication,
   `return run function` tail calls and if-conversion;
-- a text peephole pass: self-copy removal, commutative swap rewrite
-  (`x op= y` + swap through a temp becomes 3 commands), call forwarding and
-  deleting unreferenced functions.
+- a text peephole pass: self-copy removal, swap-then-op (`x op= y` + swap
+  through a temp becomes 3 commands), call forwarding, inlining a one-command
+  `return run function` target, loop paste into the back-edge function, frame
+  reuse between consecutive recursive calls, and deleting unreferenced
+  functions.
 
 `scorch explain <src> <fn>` prints the IR after each pass and the emitted files.
 
@@ -127,17 +152,19 @@ simulator, checks the expected scores and counts executed commands:
 |---|---|---|---|---|
 | collatz | 1045 | 2804 | 893 | 0.85 |
 | fib_iter | 126 | 279 | 127 | 1.01 |
+| fib_rec | TBD | TBD | TBD | TBD |
 | gcd | 23 | 52 | 23 | 1.00 |
 | is_prime | 703 | 1677 | 704 | 1.00 |
 | isqrt | 93 | 207 | 94 | 1.01 |
+| macro_tp | TBD | TBD | TBD | TBD |
 | powmod | 104 | 298 | 104 | 1.00 |
 | sum_squares | 65 | 167 | 66 | 1.02 |
 
-The remaining `+1` losses (fib_iter, is_prime, isqrt, sum_squares) come from the
-loop-entry test: the hand-written packs test the loop condition once before the
-first iteration with knowledge of the start values, and Scorch still emits the
-general entry test. Threading that test away needs SSA repair across the loop
-region, which is parked for milestone 3.
+The `+1` on sum_squares is the copy of `#n` into a compiler holder, which keeps
+Scorch's "unset reads as 0" semantics (Q11): `execute if score` fails on an
+unset holder, so reading `#n bench` directly in the loop test would be unsound.
+
+fib_rec: TBD
 
 ## Real-game agreement tests
 
@@ -163,8 +190,10 @@ level and compares scores. `SCORCH_FUZZ=<n>` sets the number of random seeds
 
 ## Milestone status
 
-Milestone 1 (`-O0` compiler, simulator, harness) and milestone 2 (optimizer,
-optimizing back end, benchmarks) are complete.
+Milestone 1 (`-O0` compiler, simulator, harness), milestone 2 (optimizer,
+optimizing back end, benchmarks) and milestone 3 (completeness: recursion,
+exported functions with parameters, interpolation through macros, diagnostics,
+loop rotation) are complete.
 
 ## Known limitations
 
@@ -172,5 +201,7 @@ optimizing back end, benchmarks) are complete.
   score`, `store`, `run`) plus `if <stubbed condition>`, so raw `run` commands
   using e.g. `execute as/at` cannot be simulated.
 - `for i in a..=2147483647` never terminates.
-- Recursion is rejected (`E0211`).
+- `$(` inside interpolated text is not escaped.
+- Recursive calls save live values to a storage stack; they cost 4k + 2 commands
+  for k saved values per call (see `docs/codegen.md`).
 - Loops with constant trip counts are not unrolled.
