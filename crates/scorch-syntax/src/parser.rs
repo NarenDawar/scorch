@@ -64,12 +64,7 @@ impl<'a> Parser<'a> {
         }
         if self.nesting >= MAX_NESTING {
             let span = self.current_span();
-            self.diags.push(Diagnostic {
-                code: "E0103",
-                message: "nesting too deep".to_string(),
-                primary: span,
-                labels: Vec::new(),
-            });
+            self.diags.push(Diagnostic::new("E0103", "nesting too deep", span));
             self.aborted = true;
             self.pos = self.tokens.len();
             return false;
@@ -153,21 +148,77 @@ impl<'a> Parser<'a> {
             tok.span
         } else {
             let span = self.current_span();
-            self.error("E0100", format!("expected {what}"), span);
+            let found = self.found();
+            self.error("E0100", format!("expected {what}, found {found}"), span);
             span
         }
     }
 
     fn error(&mut self, code: &'static str, message: impl Into<String>, primary: Span) {
-        if self.aborted {
-            return;
+        self.push(Diagnostic::new(code, message, primary));
+    }
+
+    fn push(&mut self, diag: Diagnostic) {
+        if !self.aborted {
+            self.diags.push(diag);
         }
-        self.diags.push(Diagnostic {
-            code,
-            message: message.into(),
-            primary,
-            labels: Vec::new(),
-        });
+    }
+
+    fn found(&self) -> String {
+        match self.kind() {
+            TokenKind::Ident(name) => format!("identifier `{name}`"),
+            TokenKind::Int(_) => "integer literal".to_string(),
+            TokenKind::Str(_) => "string literal".to_string(),
+            TokenKind::Fn => "`fn`".to_string(),
+            TokenKind::Export => "`export`".to_string(),
+            TokenKind::Let => "`let`".to_string(),
+            TokenKind::Var => "`var`".to_string(),
+            TokenKind::Const => "`const`".to_string(),
+            TokenKind::If => "`if`".to_string(),
+            TokenKind::Else => "`else`".to_string(),
+            TokenKind::While => "`while`".to_string(),
+            TokenKind::For => "`for`".to_string(),
+            TokenKind::In => "`in`".to_string(),
+            TokenKind::Break => "`break`".to_string(),
+            TokenKind::Continue => "`continue`".to_string(),
+            TokenKind::Return => "`return`".to_string(),
+            TokenKind::True => "`true`".to_string(),
+            TokenKind::False => "`false`".to_string(),
+            TokenKind::LParen => "`(`".to_string(),
+            TokenKind::RParen => "`)`".to_string(),
+            TokenKind::LBrace => "`{`".to_string(),
+            TokenKind::RBrace => "`}`".to_string(),
+            TokenKind::LBracket => "`[`".to_string(),
+            TokenKind::RBracket => "`]`".to_string(),
+            TokenKind::Comma => "`,`".to_string(),
+            TokenKind::Semi => "`;`".to_string(),
+            TokenKind::Colon => "`:`".to_string(),
+            TokenKind::Arrow => "`->`".to_string(),
+            TokenKind::Eq => "`=`".to_string(),
+            TokenKind::PlusEq => "`+=`".to_string(),
+            TokenKind::MinusEq => "`-=`".to_string(),
+            TokenKind::StarEq => "`*=`".to_string(),
+            TokenKind::SlashEq => "`/=`".to_string(),
+            TokenKind::PercentEq => "`%=`".to_string(),
+            TokenKind::Plus => "`+`".to_string(),
+            TokenKind::Minus => "`-`".to_string(),
+            TokenKind::Star => "`*`".to_string(),
+            TokenKind::Slash => "`/`".to_string(),
+            TokenKind::Percent => "`%`".to_string(),
+            TokenKind::EqEq => "`==`".to_string(),
+            TokenKind::BangEq => "`!=`".to_string(),
+            TokenKind::Lt => "`<`".to_string(),
+            TokenKind::Le => "`<=`".to_string(),
+            TokenKind::Gt => "`>`".to_string(),
+            TokenKind::Ge => "`>=`".to_string(),
+            TokenKind::AmpAmp => "`&&`".to_string(),
+            TokenKind::PipePipe => "`||`".to_string(),
+            TokenKind::Bang => "`!`".to_string(),
+            TokenKind::DotDot => "`..`".to_string(),
+            TokenKind::DotDotEq => "`..=`".to_string(),
+            TokenKind::Hash => "`#`".to_string(),
+            TokenKind::Eof => "end of file".to_string(),
+        }
     }
 
     fn failure_span(&mut self, code: &'static str, message: impl Into<String>, span: Span) {
@@ -183,7 +234,8 @@ impl<'a> Parser<'a> {
             }
         } else {
             let span = self.current_span();
-            self.error("E0100", format!("expected {what}"), span);
+            let found = self.found();
+            self.error("E0100", format!("expected {what}, found {found}"), span);
             Ident {
                 name: String::new(),
                 span,
@@ -217,7 +269,12 @@ impl<'a> Parser<'a> {
             return Some(Item::Fn(self.parse_fn(attrs, first_span)));
         }
 
-        self.error("E0100", "expected `fn` or `const`", first_span);
+        let found = self.found();
+        self.error(
+            "E0100",
+            format!("expected `fn` or `const`, found {found}"),
+            first_span,
+        );
         self.recover_item();
         None
     }
@@ -312,14 +369,18 @@ impl<'a> Parser<'a> {
                 }
                 _ => {
                     let span = self.current_span();
-                    self.error("E0100", format!("unknown type `{name}`"), span);
+                    self.push(
+                        Diagnostic::new("E0100", format!("unknown type `{name}`"), span)
+                            .with_help("the types are `int` and `bool`"),
+                    );
                     self.advance();
                     TypeName::Int
                 }
             }
         } else {
             let span = self.current_span();
-            self.error("E0100", "expected type name", span);
+            let found = self.found();
+            self.error("E0100", format!("expected type name, found {found}"), span);
             TypeName::Int
         }
     }
@@ -347,7 +408,8 @@ impl<'a> Parser<'a> {
             tok.span
         } else {
             let span = self.current_span();
-            self.error("E0100", "expected `}`", span);
+            let found = self.found();
+            self.error("E0100", format!("expected `}}`, found {found}"), span);
             span
         };
         self.leave_nesting();
@@ -404,7 +466,12 @@ impl<'a> Parser<'a> {
                     true
                 } else {
                     let span = self.current_span();
-                    self.error("E0100", "expected `..` or `..=`", span);
+                    let found = self.found();
+                    self.error(
+                        "E0100",
+                        format!("expected `..` or `..=`, found {found}"),
+                        span,
+                    );
                     false
                 };
                 let to = self.parse_expr();
@@ -737,7 +804,8 @@ impl<'a> Parser<'a> {
             }
             _ => {
                 let span = self.current_span();
-                self.error("E0100", "expected expression", span);
+                let found = self.found();
+                self.error("E0100", format!("expected expression, found {found}"), span);
                 self.mk_expr(ExprKind::Int(0), span)
             }
         }
@@ -920,6 +988,25 @@ export fn sum_squares(n: int) -> int {
         let diags = parse("fn f() { let x = a < b < c; }").unwrap_err();
         assert_eq!(diags.len(), 1);
         assert_eq!(diags[0].code, "E0101");
+    }
+
+    #[test]
+    fn expected_token_names_found_token() {
+        let diags = parse("fn f() { let x = 1 }").unwrap_err();
+        assert_eq!(diags.len(), 1, "{diags:?}");
+        assert_eq!(diags[0].code, "E0100");
+        assert_eq!(diags[0].message, "expected `;`, found `}`");
+    }
+
+    #[test]
+    fn unknown_type_has_help() {
+        let diags = parse("fn f(x: real) {}").unwrap_err();
+        let d = diags
+            .iter()
+            .find(|d| d.code == "E0100")
+            .expect("unknown type diagnostic");
+        assert_eq!(d.message, "unknown type `real`");
+        assert_eq!(d.help.as_deref(), Some("the types are `int` and `bool`"));
     }
 
     #[test]
