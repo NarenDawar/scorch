@@ -62,7 +62,7 @@
 - `Env.arrays: Vec<Vec<i32>>`, sized on first use, persisting across calls
 - `InterpError::BadBounds`, returned when an access marked `in_bounds` is out of range. This makes every later test check the range analysis.
 
-**Rules:** order of evaluation is index, then right-hand side, then (compound) element load, operation, store. A function containing either instruction is not pure. DCE removes an unused `ArrayLoad`, never an `ArrayStore`. SCCP treats a load as unknown.
+**Rules:** order of evaluation is index, then (compound) element load, then right-hand side, operation, store. This matches compound assignment to `score(...)` today. A function containing either instruction is not pure. DCE removes an unused `ArrayLoad`, never an `ArrayStore`. SCCP treats a load as unknown.
 
 - [ ] Failing tests: interpreter results for Review Focus 1 and 5; `a[f()] += 1` calls `f` once; an unused load disappears and a store stays; `verify` rejects a wrong index type, value type or `ArrayId`.
 - [ ] Implement; commit.
