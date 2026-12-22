@@ -369,7 +369,7 @@ fn benchmarks_agree_with_simulator() {
         .filter(|path| path.is_dir())
         .collect();
     dirs.sort();
-    assert_eq!(dirs.len(), 7, "expected 7 benchmarks in {}", bench_root.display());
+    assert_eq!(dirs.len(), 9, "expected 9 benchmarks in {}", bench_root.display());
 
     let calls = vec!["main".to_string()];
     for dir in dirs {
