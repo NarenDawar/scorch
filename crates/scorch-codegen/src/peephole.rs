@@ -16,6 +16,8 @@ fn round(files: &mut BTreeMap<String, Vec<String>>, protected: &BTreeSet<String>
     for lines in files.values_mut() {
         lines.retain(|line| !is_self_copy(line));
     }
+    frame_reuse(files);
+    inline_return_targets(files);
     tail_paste(files);
     commutative_swaps(files);
     swap_then_ops(files);
@@ -23,6 +25,109 @@ fn round(files: &mut BTreeMap<String, Vec<String>>, protected: &BTreeSet<String>
     delete_unreferenced(files, protected);
     for lines in files.values_mut() {
         normalize_comments(lines);
+    }
+}
+
+fn storage_pop_id(line: &str) -> Option<&str> {
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    if tokens.len() == 5
+        && tokens[0] == "data"
+        && tokens[1] == "remove"
+        && tokens[2] == "storage"
+        && tokens[4] == "s[-1]"
+    {
+        Some(tokens[3])
+    } else {
+        None
+    }
+}
+
+fn storage_push_id(line: &str) -> Option<&str> {
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    if tokens.len() == 8
+        && tokens[0] == "data"
+        && tokens[1] == "modify"
+        && tokens[2] == "storage"
+        && tokens[4] == "s"
+        && tokens[5] == "append"
+        && tokens[6] == "value"
+        && tokens[7] == "{}"
+    {
+        Some(tokens[3])
+    } else {
+        None
+    }
+}
+
+fn frame_reuse(files: &mut BTreeMap<String, Vec<String>>) {
+    for lines in files.values_mut() {
+        loop {
+            let mut removed = false;
+            for i in 0..lines.len() {
+                let Some(storage) = storage_pop_id(&lines[i]) else {
+                    continue;
+                };
+                let needle = format!("storage {storage} s");
+                let mut pair = None;
+                for (j, line) in lines.iter().enumerate().skip(i + 1) {
+                    if !is_command(line) {
+                        continue;
+                    }
+                    if storage_push_id(line) == Some(storage) {
+                        pair = Some(j);
+                        break;
+                    }
+                    if line.contains(&needle) || line.split_whitespace().any(|tok| tok == "return") {
+                        break;
+                    }
+                }
+                if let Some(j) = pair {
+                    lines.remove(j);
+                    lines.remove(i);
+                    removed = true;
+                    break;
+                }
+            }
+            if !removed {
+                break;
+            }
+        }
+    }
+}
+
+fn inline_return_targets(files: &mut BTreeMap<String, Vec<String>>) {
+    let singles: BTreeMap<String, String> = files
+        .iter()
+        .filter_map(|(name, lines)| {
+            let mut commands = lines.iter().filter(|line| is_command(line));
+            let only = commands.next()?.trim();
+            if commands.next().is_some() || only.starts_with('$') || only.starts_with("function") {
+                return None;
+            }
+            Some((name.clone(), only.to_string()))
+        })
+        .collect();
+    if singles.is_empty() {
+        return;
+    }
+    for (name, lines) in files.iter_mut() {
+        for line in lines.iter_mut() {
+            let trimmed = line.trim();
+            let Some(pos) = trimmed.rfind(" run return run function ") else {
+                continue;
+            };
+            let prefix = &trimmed[..pos];
+            if !prefix.starts_with("execute ") {
+                continue;
+            }
+            let target = &trimmed[pos + " run return run function ".len()..];
+            if target.is_empty() || target.chars().any(char::is_whitespace) || target == name {
+                continue;
+            }
+            if let Some(command) = singles.get(target) {
+                *line = format!("{prefix} run return run {command}");
+            }
+        }
     }
 }
 
@@ -679,6 +784,132 @@ mod tests {
         files.insert("d:f".to_string(), unchanged.clone());
         optimize(&mut files, &protected);
         assert_eq!(files["d:f"], unchanged);
+    }
+
+    #[test]
+    fn frame_reuse_adjacent() {
+        let mut files = BTreeMap::new();
+        files.insert(
+            "fib_rec:__/f1/b0".to_string(),
+            file(&[
+                "scoreboard players operation $f1.r1 __fib_rec = $f1.ret __fib_rec",
+                "execute store result score $f1.r0 __fib_rec run data get storage fib_rec:__ s[-1].h0",
+                "data remove storage fib_rec:__ s[-1]",
+                "scoreboard players remove $f1.r0 __fib_rec 2",
+                "data modify storage fib_rec:__ s append value {}",
+                "execute store result storage fib_rec:__ s[-1].h0 int 1 run scoreboard players get $f1.r1 __fib_rec",
+            ]),
+        );
+        let protected: BTreeSet<String> = ["fib_rec:__/f1/b0".to_string()].into_iter().collect();
+        optimize(&mut files, &protected);
+        assert_eq!(
+            files["fib_rec:__/f1/b0"],
+            file(&[
+                "scoreboard players operation $f1.r1 __fib_rec = $f1.ret __fib_rec",
+                "execute store result score $f1.r0 __fib_rec run data get storage fib_rec:__ s[-1].h0",
+                "scoreboard players remove $f1.r0 __fib_rec 2",
+                "execute store result storage fib_rec:__ s[-1].h0 int 1 run scoreboard players get $f1.r1 __fib_rec",
+            ])
+        );
+    }
+
+    #[test]
+    fn frame_reuse_blocked_by_return() {
+        let mut files = BTreeMap::new();
+        let unchanged = file(&[
+            "data remove storage d:__ s[-1]",
+            "execute if score $f0.r0 __d matches 0.. run return run function d:x",
+            "data modify storage d:__ s append value {}",
+        ]);
+        files.insert("d:f".to_string(), unchanged.clone());
+        let protected: BTreeSet<String> = ["d:f".to_string()].into_iter().collect();
+        optimize(&mut files, &protected);
+        assert_eq!(files["d:f"], unchanged);
+    }
+
+    #[test]
+    fn frame_reuse_blocked_by_stack_use() {
+        let mut files = BTreeMap::new();
+        let unchanged = file(&[
+            "data remove storage d:__ s[-1]",
+            "execute store result score $f0.r0 __d run data get storage d:__ s[-1].h0",
+            "data modify storage d:__ s append value {}",
+        ]);
+        files.insert("d:f".to_string(), unchanged.clone());
+        let protected: BTreeSet<String> = ["d:f".to_string()].into_iter().collect();
+        optimize(&mut files, &protected);
+        assert_eq!(files["d:f"], unchanged);
+    }
+
+    #[test]
+    fn inline_single_command_return() {
+        let mut files = BTreeMap::new();
+        files.insert(
+            "fib_rec:__/f1/b0".to_string(),
+            file(&[
+                "execute if score $f1.r0 __fib_rec matches ..1 run return run function fib_rec:__/f1/b1",
+            ]),
+        );
+        files.insert(
+            "fib_rec:__/f1/b1".to_string(),
+            file(&[
+                "scoreboard players operation $f1.ret __fib_rec = $f1.r0 __fib_rec",
+            ]),
+        );
+        let protected: BTreeSet<String> = ["fib_rec:__/f1/b0".to_string()].into_iter().collect();
+        optimize(&mut files, &protected);
+        assert_eq!(
+            files["fib_rec:__/f1/b0"],
+            file(&[
+                "execute if score $f1.r0 __fib_rec matches ..1 run return run scoreboard players operation $f1.ret __fib_rec = $f1.r0 __fib_rec",
+            ])
+        );
+        assert!(!files.contains_key("fib_rec:__/f1/b1"));
+    }
+
+    #[test]
+    fn no_inline_multi_command() {
+        let mut files = BTreeMap::new();
+        files.insert(
+            "d:caller".to_string(),
+            file(&[
+                "execute if score $f0.r0 __d matches ..1 run return run function d:target",
+            ]),
+        );
+        files.insert("d:target".to_string(), file(&["say 1", "say 2"]));
+        let protected: BTreeSet<String> = ["d:caller".to_string()].into_iter().collect();
+        let before = files.clone();
+        optimize(&mut files, &protected);
+        assert_eq!(files, before);
+    }
+
+    #[test]
+    fn no_inline_macro_or_function_line() {
+        let protected: BTreeSet<String> = ["d:caller".to_string()].into_iter().collect();
+
+        let mut files = BTreeMap::new();
+        files.insert(
+            "d:caller".to_string(),
+            file(&[
+                "execute if score $f0.r0 __d matches ..1 run return run function d:target",
+            ]),
+        );
+        files.insert("d:target".to_string(), file(&["$say $(v0)"]));
+        let before = files.clone();
+        optimize(&mut files, &protected);
+        assert_eq!(files, before);
+
+        let mut files = BTreeMap::new();
+        files.insert(
+            "d:caller".to_string(),
+            file(&[
+                "execute if score $f0.r0 __d matches ..1 run return run function a:b",
+            ]),
+        );
+        files.insert("a:b".to_string(), file(&["function a:b"]));
+        let before = files.clone();
+        optimize(&mut files, &protected);
+        assert_eq!(files, before);
     }
 }
 
