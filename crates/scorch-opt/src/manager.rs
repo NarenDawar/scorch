@@ -3,8 +3,9 @@ use scorch_ir::verify::verify;
 use scorch_ir::Module;
 
 use crate::{
-    Forward, Inline, OptLevel, Pass, Rotate, TailDup, Thread, Unroll, cfg::SimplifyCfg,
-    dce::Dce, fold::Fold, range::mark_in_bounds, sccp::Sccp, simplify::Simplify,
+    Forward, Inline, OptLevel, Pass, Rotate, Strength, TailDup, Thread, Unroll,
+    cfg::SimplifyCfg, dce::Dce, fold::Fold, range::mark_in_bounds, sccp::Sccp,
+    simplify::Simplify,
 };
 
 const MAX_ROUNDS: usize = 8;
@@ -70,6 +71,32 @@ pub(crate) fn run(
         verify_ir(m, "range");
         if changed {
             on_change("range", m);
+        }
+    }
+    if level == OptLevel::O2 {
+        let mut strength = Strength;
+        let changed = strength.run(m);
+        verify_ir(m, "strength");
+        if changed {
+            on_change("strength", m);
+            let mut fold = Fold;
+            let fold_changed = fold.run(m);
+            verify_ir(m, "fold");
+            if fold_changed {
+                on_change("fold", m);
+            }
+            let mut simplify = Simplify;
+            let simplify_changed = simplify.run(m);
+            verify_ir(m, "simplify");
+            if simplify_changed {
+                on_change("simplify", m);
+            }
+            let mut dce = Dce;
+            let dce_changed = dce.run(m);
+            verify_ir(m, "dce");
+            if dce_changed {
+                on_change("dce", m);
+            }
         }
     }
 }
