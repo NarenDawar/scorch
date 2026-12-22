@@ -100,11 +100,19 @@ With `O = __<ns>`, `S = <ns>:__`, and `k` saved holders, a recursive call emits:
   then `data remove storage S s[-1]`
 
 Storage stack commands are barriers for peephole rewrites: no rewrite moves
-scoreboard lines across them or removes them. By Q17 the save/restore pair
-costs `4k + 2` commands (push `1 + 2k`, restore `2k + pop 1`). When a module has
-at least one recursive call, `__/load` ends with
-`data modify storage S s set value []` after the objective and constant-holder
-lines, initializing the stack.
+scoreboard lines across them except the frame-reuse rule, which removes a
+`data remove storage S s[-1]` and a later `data modify storage S s append value
+{}` pair when no command between them touches `storage S s` or contains
+`return`. Calls in between push and pop in balanced pairs, so the old frame at
+`s[-1]` can be reused: later stores overwrite its keys before later loads read
+them. A branch whose `run return run function X` target has a single command
+`C` (not starting with `$` or `function`) is rewritten to
+`<prefix> run return run C`, saving the `function` call into `X`.
+
+By Q17 the save/restore pair costs `4k + 2` commands (push `1 + 2k`, restore
+`2k + pop 1`). When a module has at least one recursive call, `__/load` ends
+with `data modify storage S s set value []` after the objective and
+constant-holder lines, initializing the stack.
 
 ## Line comments
 
@@ -202,7 +210,20 @@ line. Protected files are exported entries (`<ns>:<name>`), the entry block of
 every `#[load]`/`#[tick]` function, and `<ns>:__/load`.
 
 1. Drop self-copies: `scoreboard players operation X O = X O`.
-2. Commutative swap: the four consecutive lines
+2. Frame reuse: in one file, a line `data remove storage S s[-1]` followed later
+   by `data modify storage S s append value {}` for the same storage id `S` is
+   deleted together with that append, provided every command strictly between
+   them contains neither the text `storage S s` nor the token `return` (comment
+   lines don't matter). Repeat until no pair matches. The old frame is reused
+   because calls in between push and pop in balanced pairs and later stores
+   overwrite its keys before later loads read them.
+3. Inline one-command return target: a line `<prefix> run return run function X`
+   (prefix `execute …`, `X` not the current file) where `X` has exactly one
+   command `C` (comments ignored) that does not start with `$` or `function`
+   becomes `<prefix> run return run C`. Results go through `$…ret` holders, so
+   running `C` directly after the conditional return is equivalent and saves the
+   `function` command; `X` is deleted later if nothing else references it.
+4. Commutative swap: the four consecutive lines
    `scoreboard players operation X O <op> Y O`,
    `scoreboard players operation T O = X O`,
    `scoreboard players operation X O = Y O`,
@@ -211,14 +232,14 @@ every `#[load]`/`#[tick]` function, and `<ns>:__/load`.
    `scoreboard players operation T O = X O`,
    `scoreboard players operation X O = Y O`, and
    `scoreboard players operation Y O <op> T O`.
-3. Tail paste: if a file's last command is `function X`, `X` is a different file
+5. Tail paste: if a file's last command is `function X`, `X` is a different file
    in the map, and `X` has at most 6 commands, replace that line with all of
    `X`'s lines. Targets in a call cycle are pasted too (loop-header
    duplication: the entry test is copied into the caller).
-4. Forwarding: if a line is `function X`, `run function X`, or
+6. Forwarding: if a line is `function X`, `run function X`, or
    `run return run function X`, and `X`'s only command is `function Y`, replace
    `X` by `Y` in that line.
-5. Delete every unprotected file that no other file references through a
+7. Delete every unprotected file that no other file references through a
    `function <name>` token.
-6. Collapse each run of consecutive `#` comment lines into the last line of the
+8. Collapse each run of consecutive `#` comment lines into the last line of the
    run and drop comment lines after the last command of a file.
