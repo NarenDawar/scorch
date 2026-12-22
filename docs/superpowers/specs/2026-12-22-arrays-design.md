@@ -1,6 +1,6 @@
 # Scorch milestone 4: arrays
 
-*Design, 2026-12-22. Status: awaiting approval. Extends `2026-12-18-scorch-design.md`; game facts (Q numbers) are in `docs/semantics.md`.*
+*Design, 2026-12-22. Status: approved 2026-12-22. Extends `2026-12-18-scorch-design.md`; game facts (Q numbers) are in `docs/semantics.md`.*
 
 ## Intent
 
