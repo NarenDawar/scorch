@@ -82,7 +82,7 @@ fn map_parts(parts: &[RawPart], map: &HashMap<Value, Value>) -> Vec<RawPart> {
         .collect()
 }
 
-fn map_kind(kind: &InstKind, map: &HashMap<Value, Value>) -> InstKind {
+pub(crate) fn map_kind(kind: &InstKind, map: &HashMap<Value, Value>) -> InstKind {
     match kind {
         InstKind::Iconst(n) => InstKind::Iconst(*n),
         InstKind::Binary(op, a, b) => {
@@ -134,7 +134,7 @@ fn map_kind(kind: &InstKind, map: &HashMap<Value, Value>) -> InstKind {
     }
 }
 
-fn map_term(term: &Terminator, map: &HashMap<Value, Value>) -> Terminator {
+pub(crate) fn map_term(term: &Terminator, map: &HashMap<Value, Value>) -> Terminator {
     match term {
         Terminator::Jump(call) => Terminator::Jump(map_call(call, map)),
         Terminator::Branch { cond, then, els } => Terminator::Branch {
