@@ -1138,6 +1138,41 @@ mod tests {
     }
 
     #[test]
+    fn macro_dollar_in_holder_name() {
+        let mut m = machine(&[
+            ("t:main", "function t:mac with storage t:__ m"),
+            (
+                "t:mac",
+                "$scoreboard players operation $d t = $a.x.$(v0) t",
+            ),
+        ]);
+        m.set_score("$a.x.3", "t", 42);
+        m.storage.insert(
+            "t:__".into(),
+            Nbt::Compound(BTreeMap::from([(
+                "m".to_string(),
+                Nbt::Compound(BTreeMap::from([("v0".to_string(), Nbt::Int(3))])),
+            )])),
+        );
+        m.call("t:main").unwrap();
+        assert_eq!(m.score("$d", "t"), Some(42));
+    }
+
+    #[test]
+    fn add_zero_creates_and_keeps() {
+        let mut m = machine(&[(
+            "d:main",
+            "scoreboard objectives add o dummy\n\
+             scoreboard players add $a o 0\n\
+             scoreboard players set $b o 5\n\
+             scoreboard players add $b o 0",
+        )]);
+        m.call("d:main").unwrap();
+        assert_eq!(m.score("$a", "o"), Some(0));
+        assert_eq!(m.score("$b", "o"), Some(5));
+    }
+
+    #[test]
     fn macro_missing_key() {
         let mut m = machine(&[
             ("t:main", "function t:mac with storage t:__ m"),

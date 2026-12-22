@@ -4,7 +4,7 @@ use scorch_ir::callgraph::{is_recursive_call, scc_ids};
 use scorch_ir::ir::{
     BinOp, BlockCall, BlockId, CmpOp, Function, Inst, InstKind, Module, Terminator, Value,
 };
-use scorch_sema::FuncId;
+use scorch_sema::{ArrayInfo, FuncId};
 use scorch_syntax::span::{SourceMap, Span};
 
 use crate::liveness::Liveness;
@@ -52,6 +52,7 @@ pub(crate) fn lower_module_with_scc(
                     &obj,
                     names,
                     &consts,
+                    &m.arrays,
                     &mut macro_next,
                     &mut out,
                     &mut lines,
@@ -149,6 +150,7 @@ fn lower_inst(
     obj: &str,
     names: &Names,
     consts: &BTreeMap<Value, i32>,
+    arrays: &[ArrayInfo],
     macro_next: &mut u32,
     out_map: &mut Lowered,
     out: &mut Vec<String>,
@@ -268,8 +270,95 @@ fn lower_inst(
                 "scoreboard players operation {holder} {target} = {val} {obj}"
             ));
         }
-        InstKind::ArrayLoad { .. } | InstKind::ArrayStore { .. } => {
-            unreachable!("arrays: code generation is the next task")
+        InstKind::ArrayLoad {
+            array,
+            index,
+            in_bounds: _,
+        } => {
+            if let Some(v) = res {
+                let info = &arrays[array.0 as usize];
+                if let Some(&c) = consts.get(index) {
+                    if c >= 0 && (c as u32) < info.len {
+                        let elem = Names::element(&info.name, c);
+                        out.push(format!(
+                            "scoreboard players operation {v} {obj} = {elem} {obj}"
+                        ));
+                    } else {
+                        out.push(format!("scoreboard players set {v} {obj} 0"));
+                    }
+                } else {
+                    let index_holder = names.value(f, *index);
+                    let template = format!(
+                        "scoreboard players operation {v} {obj} = $a.{}.$(v0) {obj}",
+                        info.name
+                    );
+                    let emitted = macros::emit_macro_call(
+                        names,
+                        f,
+                        obj,
+                        macro_next,
+                        &[index_holder],
+                        &template,
+                        MacroCall::Cmd,
+                        out,
+                    );
+                    out_map.insert(emitted.loc, vec![emitted.file_line]);
+                }
+            }
+        }
+        InstKind::ArrayStore {
+            array,
+            index,
+            value,
+            in_bounds,
+        } => {
+            let info = &arrays[array.0 as usize];
+            if let Some(&c) = consts.get(index) {
+                if c >= 0 && (c as u32) < info.len {
+                    let elem = Names::element(&info.name, c);
+                    if let Some(&cv) = consts.get(value) {
+                        out.push(format!("scoreboard players set {elem} {obj} {cv}"));
+                    } else {
+                        let val = names.value(f, *value);
+                        out.push(format!(
+                            "scoreboard players operation {elem} {obj} = {val} {obj}"
+                        ));
+                    }
+                }
+            } else {
+                let index_holder = names.value(f, *index);
+                let body = if let Some(&cv) = consts.get(value) {
+                    format!(
+                        "scoreboard players set $a.{}.$(v0) {obj} {cv}",
+                        info.name
+                    )
+                } else {
+                    let val = names.value(f, *value);
+                    format!(
+                        "scoreboard players operation $a.{}.$(v0) {obj} = {val} {obj}",
+                        info.name
+                    )
+                };
+                let template = if *in_bounds {
+                    body
+                } else {
+                    format!(
+                        "execute if score {index_holder} {obj} matches 0..{} run {body}",
+                        info.len - 1
+                    )
+                };
+                let emitted = macros::emit_macro_call(
+                    names,
+                    f,
+                    obj,
+                    macro_next,
+                    &[index_holder],
+                    &template,
+                    MacroCall::Cmd,
+                    out,
+                );
+                out_map.insert(emitted.loc, vec![emitted.file_line]);
+            }
         }
         InstKind::RawCmd(parts) => match macros::resolve_raw(parts, consts) {
             RawText::Plain(text) => out.push(text),

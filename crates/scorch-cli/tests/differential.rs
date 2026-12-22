@@ -237,6 +237,22 @@ fn check_level(
         ));
     }
 
+    for (ai, values) in env.arrays.iter().enumerate() {
+        let Some(array) = module.arrays.get(ai) else {
+            continue;
+        };
+        for (i, &expected) in values.iter().enumerate() {
+            let holder = scorch_codegen::Names::element(&array.name, i as i32);
+            let actual = machine.score(&holder, &internal);
+            if actual != Some(expected) {
+                return LevelOutcome::Err(format!(
+                    "array `{}` index {i} differs: interpreter {expected}, simulator {actual:?}",
+                    array.name
+                ));
+            }
+        }
+    }
+
     let interp_raw = filter_raw(&env.raw_log);
     if interp_raw != machine.raw_log {
         return LevelOutcome::Err(format!(

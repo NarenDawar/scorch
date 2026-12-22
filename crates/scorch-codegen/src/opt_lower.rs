@@ -68,6 +68,7 @@ pub(crate) fn lower_module_opt_with_scc(
                 consts: &mut consts,
                 live: &live,
                 scc,
+                arrays: &m.arrays,
                 macros: &mut out,
                 macro_next: &mut macro_next,
             };
