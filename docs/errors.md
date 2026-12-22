@@ -33,4 +33,7 @@ Every diagnostic code emitted by the Scorch compiler.
 | E0220 | Invalid operand types for an operator, compound assignment, or `for` bounds. | `fn f() { let x = 1 + true; }` |
 | E0221 | Unknown function in a call. | `fn f() { nope(); }` |
 | E0222 | Empty `test(...)` condition. | `fn f() { let b = test(""); }` |
+| E0223 | Constant array index is out of range. | `var a: [int; 2]; fn f() -> int { return a[2]; }` |
+| E0224 | Array size below 1, or more than 16384 elements in total. | `var a: [int; 0];` |
+| E0225 | Array used without an index, or indexing something that is not an array. | `var a: [int; 2]; fn f() { let y = a; }` |
 | E0301 | Invalid namespace passed to the CLI. | `scorch build . -o pack --ns Bad` |

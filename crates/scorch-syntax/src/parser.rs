@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
 use crate::ast::{
-    BinOp, Block, ConstDecl, Expr, ExprId, ExprKind, File, FnDecl, Ident, Item, Place, Stmt,
-    StrLit, TypeName, UnOp,
+    ArrayDecl, BinOp, Block, ConstDecl, Expr, ExprId, ExprKind, File, FnDecl, Ident, Item, Place,
+    Stmt, StrLit, TypeName, UnOp,
 };
 use crate::diag::Diagnostic;
 use crate::span::{FileId, Span};
@@ -254,15 +254,22 @@ impl<'a> Parser<'a> {
             self.expect(TokenKind::RBracket, "`]`");
         }
 
+        if matches!(self.kind(), TokenKind::Const | TokenKind::Var)
+            && let Some(attr) = attrs.first()
+        {
+            self.failure_span(
+                "E0100",
+                "attributes are only allowed on functions",
+                attr.span,
+            );
+        }
+
         if self.is(&TokenKind::Const) {
-            if let Some(attr) = attrs.first() {
-                self.failure_span(
-                    "E0100",
-                    "attributes are only allowed on functions",
-                    attr.span,
-                );
-            }
             return Some(Item::Const(self.parse_const(first_span)));
+        }
+
+        if self.is(&TokenKind::Var) {
+            return Some(Item::Array(self.parse_array(first_span)));
         }
 
         if self.is(&TokenKind::Fn) || self.is(&TokenKind::Export) {
@@ -272,7 +279,7 @@ impl<'a> Parser<'a> {
         let found = self.found();
         self.error(
             "E0100",
-            format!("expected `fn` or `const`, found {found}"),
+            format!("expected `fn`, `const`, or `var`, found {found}"),
             first_span,
         );
         self.recover_item();
@@ -283,6 +290,7 @@ impl<'a> Parser<'a> {
         while !self.at_eof() {
             if self.is(&TokenKind::Fn)
                 || self.is(&TokenKind::Const)
+                || self.is(&TokenKind::Var)
                 || self.is(&TokenKind::Export)
                 || self.is(&TokenKind::Hash)
             {
@@ -304,6 +312,28 @@ impl<'a> Parser<'a> {
             name,
             ty,
             value,
+            span: Span {
+                file: self.file,
+                start: start.start,
+                end: semi.end,
+            },
+        }
+    }
+
+    fn parse_array(&mut self, start: Span) -> ArrayDecl {
+        self.expect(TokenKind::Var, "`var`");
+        let name = self.expect_ident("array name");
+        self.expect(TokenKind::Colon, "`:`");
+        self.expect(TokenKind::LBracket, "`[`");
+        let elem = self.parse_type();
+        self.expect(TokenKind::Semi, "`;`");
+        let size = self.parse_expr();
+        self.expect(TokenKind::RBracket, "`]`");
+        let semi = self.expect(TokenKind::Semi, "`;`");
+        ArrayDecl {
+            name,
+            elem,
+            size,
             span: Span {
                 file: self.file,
                 start: start.start,
@@ -648,6 +678,7 @@ impl<'a> Parser<'a> {
         match expr.kind {
             ExprKind::Var(ident) => Place::Var(ident),
             ExprKind::Score { holder, obj } => Place::Score { holder, obj },
+            ExprKind::Index(name, index) => Place::Index { name, index },
             _ => {
                 self.failure_span("E0100", "invalid assignment target", expr.span);
                 Place::Var(Ident {
@@ -786,6 +817,8 @@ impl<'a> Parser<'a> {
                         "test" => self.parse_test_call(ident),
                         _ => self.parse_call(ident),
                     }
+                } else if self.is(&TokenKind::LBracket) {
+                    self.parse_index(ident)
                 } else {
                     self.mk_expr(ExprKind::Var(ident), tok.span)
                 }
@@ -842,6 +875,23 @@ impl<'a> Parser<'a> {
             end: rparen.end,
         };
         self.mk_expr(ExprKind::Call(ident, args), span)
+    }
+
+    fn parse_index(&mut self, ident: Ident) -> Expr {
+        if !self.enter_nesting() {
+            let span = self.current_span();
+            return self.mk_expr(ExprKind::Int(0), span);
+        }
+        self.advance();
+        let index = self.parse_expr();
+        let rbracket = self.expect(TokenKind::RBracket, "`]`");
+        self.leave_nesting();
+        let span = Span {
+            file: self.file,
+            start: ident.span.start,
+            end: rbracket.end,
+        };
+        self.mk_expr(ExprKind::Index(ident, Box::new(index)), span)
     }
 
     fn parse_score_call(&mut self, ident: Ident) -> Expr {
@@ -1046,6 +1096,137 @@ export fn sum_squares(n: int) -> int {
         let diags = parse("fn f() { let x = a < b == c; }").unwrap_err();
         assert_eq!(diags.len(), 1);
         assert_eq!(diags[0].code, "E0101");
+    }
+
+    #[test]
+    fn parses_array_declaration() {
+        let file = parse("var a: [int; N * 2];\nvar b: [bool; 3];")
+            .expect("array declarations parse");
+        assert_eq!(file.items.len(), 2);
+        let Item::Array(a) = &file.items[0] else {
+            panic!("expected array item");
+        };
+        assert_eq!(a.name.name, "a");
+        assert_eq!(a.elem, TypeName::Int);
+        assert!(matches!(a.size.kind, ExprKind::Binary(BinOp::Mul, _, _)));
+        assert_eq!(a.span.start, 0);
+        assert_eq!(a.span.end, "var a: [int; N * 2];".len() as u32);
+        let Item::Array(b) = &file.items[1] else {
+            panic!("expected array item");
+        };
+        assert_eq!(b.name.name, "b");
+        assert_eq!(b.elem, TypeName::Bool);
+    }
+
+    #[test]
+    fn parses_array_index_expressions_and_places() {
+        let file = parse("fn f() {\n    x = a[i];\n    a[i + 1] += 2;\n    a[b[i]] = c[0];\n}")
+            .expect("array uses parse");
+        let Item::Fn(f) = &file.items[0] else {
+            panic!("expected fn");
+        };
+        let Stmt::Assign {
+            target,
+            op,
+            value,
+            ..
+        } = &f.body.stmts[0]
+        else {
+            panic!("expected assign");
+        };
+        assert!(matches!(target, Place::Var(ident) if ident.name == "x"));
+        assert!(op.is_none());
+        let ExprKind::Index(name, index) = &value.kind else {
+            panic!("expected index expression");
+        };
+        assert_eq!(name.name, "a");
+        assert!(matches!(&index.kind, ExprKind::Var(i) if i.name == "i"));
+        assert_eq!(value.span.end - value.span.start, "a[i]".len() as u32);
+
+        let Stmt::Assign {
+            target,
+            op,
+            value,
+            ..
+        } = &f.body.stmts[1]
+        else {
+            panic!("expected assign");
+        };
+        assert_eq!(*op, Some(BinOp::Add));
+        let Place::Index { name, index } = target else {
+            panic!("expected index place");
+        };
+        assert_eq!(name.name, "a");
+        assert!(matches!(
+            &index.kind,
+            ExprKind::Binary(BinOp::Add, l, r)
+                if matches!(&l.kind, ExprKind::Var(v) if v.name == "i")
+                    && matches!(r.kind, ExprKind::Int(1))
+        ));
+        assert!(matches!(value.kind, ExprKind::Int(2)));
+
+        let Stmt::Assign {
+            target,
+            op,
+            value,
+            ..
+        } = &f.body.stmts[2]
+        else {
+            panic!("expected assign");
+        };
+        assert!(op.is_none());
+        let Place::Index { name, index } = target else {
+            panic!("expected index place");
+        };
+        assert_eq!(name.name, "a");
+        let ExprKind::Index(inner_name, inner_index) = &index.kind else {
+            panic!("expected nested index");
+        };
+        assert_eq!(inner_name.name, "b");
+        assert!(matches!(&inner_index.kind, ExprKind::Var(v) if v.name == "i"));
+        let ExprKind::Index(inner_name, inner_index) = &value.kind else {
+            panic!("expected index value");
+        };
+        assert_eq!(inner_name.name, "c");
+        assert!(matches!(inner_index.kind, ExprKind::Int(0)));
+    }
+
+    #[test]
+    fn array_index_requires_identifier_base() {
+        for src in [
+            "fn f() { let x = f()[0]; }",
+            "fn f() { let x = (a)[0]; }",
+            "fn f() { let x = a[0][1]; }",
+        ] {
+            let diags = parse(src).unwrap_err();
+            assert!(diags.iter().any(|d| d.code == "E0100"), "{diags:?}");
+        }
+    }
+
+    #[test]
+    fn malformed_array_declaration_is_error() {
+        let diags = parse("var a: [int];").unwrap_err();
+        assert!(diags.iter().any(|d| d.code == "E0100"), "{diags:?}");
+    }
+
+    #[test]
+    fn array_attributes_and_export_are_errors() {
+        let diags = parse("#[load] var a: [int; 2];").unwrap_err();
+        assert!(diags.iter().any(|d| d.code == "E0100"), "{diags:?}");
+        let diags = parse("export var a: [int; 2];").unwrap_err();
+        assert!(diags.iter().any(|d| d.code == "E0100"), "{diags:?}");
+    }
+
+    #[test]
+    fn deeply_nested_array_indexes_are_e0103() {
+        let nested = format!(
+            "fn f() {{ let x = {}0{}; }}",
+            "a[".repeat(300),
+            "]".repeat(300)
+        );
+        let diags = parse(&nested).unwrap_err();
+        assert_eq!(diags[0].code, "E0103");
+        assert_eq!(diags[0].message, "nesting too deep");
     }
 
     #[test]
