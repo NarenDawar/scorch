@@ -76,6 +76,12 @@ fn tail_paste(files: &mut BTreeMap<String, Vec<String>>) {
         let Some(target_lines) = files.get(target) else {
             continue;
         };
+        if target_lines.iter().any(|line| {
+            let trimmed = line.trim();
+            trimmed.starts_with('$') || trimmed.contains(" with storage ")
+        }) {
+            continue;
+        }
         let commands = count_commands(target_lines);
         let limit = if calls_function(target_lines, &name) {
             12
@@ -279,6 +285,9 @@ fn forward_calls(files: &mut BTreeMap<String, Vec<String>>) {
 
 fn rewrite_forward(line: &str, forward: &BTreeMap<String, String>) -> Option<String> {
     let trimmed = line.trim();
+    if trimmed.starts_with('$') || trimmed.contains(" with storage ") {
+        return None;
+    }
     let (prefix, x) = if let Some(rest) = trimmed.strip_prefix("function ") {
         if rest.is_empty() || rest.chars().any(char::is_whitespace) {
             return None;
@@ -567,6 +576,77 @@ mod tests {
         let protected: BTreeSet<String> = ["d:caller".to_string()].into_iter().collect();
         optimize(&mut files, &protected);
         assert_eq!(files["d:caller"], file(&["function d:callee"]));
+    }
+
+    #[test]
+    fn exact_function_call_rejects_extra_tokens() {
+        assert_eq!(exact_function_call("function d:x"), Some("d:x"));
+        assert_eq!(
+            exact_function_call("function d:__/f0/m0 with storage d:__ m"),
+            None
+        );
+        assert_eq!(exact_function_call("$function d:x"), None);
+        assert_eq!(exact_function_call("function d:x extra"), None);
+    }
+
+    #[test]
+    fn macro_files_survive_peephole() {
+        let mut files = BTreeMap::new();
+        files.insert("d:__/f0/m0".to_string(), file(&["$say $(v0)"]));
+        files.insert(
+            "d:__/f0/m1".to_string(),
+            file(&["$return run execute if score #k res matches $(v0)"]),
+        );
+        files.insert("d:__/f0/m2".to_string(), file(&["$say $(v0)"]));
+        files.insert(
+            "d:main".to_string(),
+            file(&[
+                "execute store result storage d:__ m.v0 int 1 run scoreboard players get $f0.r0 __d",
+                "function d:__/f0/m0 with storage d:__ m",
+                "execute store result score $f0.r1 __d run function d:__/f0/m1 with storage d:__ m",
+            ]),
+        );
+        let protected: BTreeSet<String> = ["d:main".to_string(), "d:__/f0/m2".to_string()]
+            .into_iter()
+            .collect();
+        optimize(&mut files, &protected);
+        assert_eq!(files["d:__/f0/m0"], file(&["$say $(v0)"]));
+        assert_eq!(
+            files["d:__/f0/m1"],
+            file(&["$return run execute if score #k res matches $(v0)"])
+        );
+        assert_eq!(files["d:__/f0/m2"], file(&["$say $(v0)"]));
+        assert_eq!(
+            files["d:main"],
+            file(&[
+                "execute store result storage d:__ m.v0 int 1 run scoreboard players get $f0.r0 __d",
+                "function d:__/f0/m0 with storage d:__ m",
+                "execute store result score $f0.r1 __d run function d:__/f0/m1 with storage d:__ m",
+            ])
+        );
+    }
+
+    #[test]
+    fn forward_calls_ignores_macro_lines() {
+        let mut files = BTreeMap::new();
+        files.insert("d:fwd".to_string(), file(&["function d:target"]));
+        files.insert("d:target".to_string(), file(&["say ok"]));
+        files.insert("d:macro".to_string(), file(&["$say run function d:fwd"]));
+        let protected: BTreeSet<String> = ["d:macro".to_string()].into_iter().collect();
+        optimize(&mut files, &protected);
+        assert_eq!(files["d:macro"], file(&["$say run function d:fwd"]));
+    }
+
+    #[test]
+    fn tail_paste_skips_macro_lines() {
+        let mut files = BTreeMap::new();
+        files.insert("d:caller".to_string(), file(&["function d:mac"]));
+        files.insert("d:mac".to_string(), file(&["$say $(v0)"]));
+        let protected: BTreeSet<String> = ["d:caller".to_string(), "d:mac".to_string()]
+            .into_iter()
+            .collect();
+        optimize(&mut files, &protected);
+        assert_eq!(files["d:caller"], file(&["function d:mac"]));
     }
 
     #[test]

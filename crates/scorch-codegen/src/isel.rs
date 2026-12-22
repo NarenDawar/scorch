@@ -8,7 +8,8 @@ use scorch_sema::FuncId;
 use scorch_syntax::span::{SourceMap, Span};
 
 use crate::liveness::Liveness;
-use crate::lower::{emit_parallel_copy, emit_restore, emit_save, raw_text};
+use crate::lower::{emit_parallel_copy, emit_restore, emit_save};
+use crate::macros::{self, MacroCall, RawText};
 use crate::names::Names;
 use crate::regalloc::{fuses_into_branch, Alloc};
 
@@ -21,6 +22,8 @@ pub struct Ctx<'a> {
     pub consts: &'a mut BTreeSet<i32>,
     pub live: &'a Liveness,
     pub scc: &'a [Option<usize>],
+    pub macros: &'a mut BTreeMap<String, Vec<String>>,
+    pub macro_next: &'a mut u32,
 }
 
 pub enum SelTerm {
@@ -43,15 +46,7 @@ pub struct SelBlock {
 }
 
 fn const_values(f: &Function) -> BTreeMap<Value, i32> {
-    let mut map = BTreeMap::new();
-    for block in &f.blocks {
-        for inst in &block.insts {
-            if let (Some(result), InstKind::Iconst(n)) = (inst.result, &inst.kind) {
-                map.insert(result, *n);
-            }
-        }
-    }
-    map
+    macros::const_values(f)
 }
 
 fn reg_opt(cx: &Ctx, v: Value) -> Option<u32> {
@@ -238,10 +233,28 @@ fn select_inst(
             }
             if let Some(d) = inst.result {
                 let rd = reg(cx, d);
-                let s = raw_text(parts);
-                out.push(format!(
-                    "execute store success score {rd} {obj} if {s}"
-                ));
+                match macros::resolve_raw(parts, consts) {
+                    RawText::Plain(text) => {
+                        out.push(format!(
+                            "execute store success score {rd} {obj} if {text}"
+                        ));
+                    }
+                    RawText::Macro { values, template } => {
+                        let holders: Vec<String> =
+                            values.iter().map(|&v| reg(cx, v)).collect();
+                        let emitted = macros::emit_macro_call(
+                            cx.names,
+                            cx.fid,
+                            &obj,
+                            cx.macro_next,
+                            &holders,
+                            &template,
+                            MacroCall::Test { dest: &rd },
+                            out,
+                        );
+                        cx.macros.insert(emitted.loc, vec![emitted.file_line]);
+                    }
+                }
             }
         }
         InstKind::Copy(a) => {
@@ -335,7 +348,23 @@ fn select_inst(
                 ));
             }
         }
-        InstKind::RawCmd(parts) => out.push(raw_text(parts)),
+        InstKind::RawCmd(parts) => match macros::resolve_raw(parts, consts) {
+            RawText::Plain(text) => out.push(text),
+            RawText::Macro { values, template } => {
+                let holders: Vec<String> = values.iter().map(|&v| reg(cx, v)).collect();
+                let emitted = macros::emit_macro_call(
+                    cx.names,
+                    cx.fid,
+                    &obj,
+                    cx.macro_next,
+                    &holders,
+                    &template,
+                    MacroCall::Cmd,
+                    out,
+                );
+                cx.macros.insert(emitted.loc, vec![emitted.file_line]);
+            }
+        },
     }
 }
 
@@ -426,7 +455,11 @@ fn condition_for_value(
                 let obj = cx.obj.clone();
                 return format!("if score {ra} {obj} matches 0");
             }
-            InstKind::RawTest(parts) => return format!("if {}", raw_text(parts)),
+            InstKind::RawTest(parts) => {
+                if let RawText::Plain(text) = macros::resolve_raw(parts, consts) {
+                    return format!("if {text}");
+                }
+            }
             _ => {}
         }
     }

@@ -31,6 +31,7 @@ pub(crate) fn lower_module_opt_with_scc(
 ) -> (BTreeMap<String, Vec<String>>, BTreeSet<i32>) {
     let mut out = BTreeMap::new();
     let mut consts = BTreeSet::new();
+    let mut macro_names = BTreeSet::new();
     let obj = names.objective();
     for fi in reachable_funcs(m) {
         let f = &m.funcs[fi];
@@ -55,6 +56,7 @@ pub(crate) fn lower_module_opt_with_scc(
             ));
         }
         let mut selected = BTreeMap::new();
+        let mut macro_next = 0u32;
         let mut edge_next = 0u32;
         {
             let mut cx = Ctx {
@@ -66,10 +68,15 @@ pub(crate) fn lower_module_opt_with_scc(
                 consts: &mut consts,
                 live: &live,
                 scc,
+                macros: &mut out,
+                macro_next: &mut macro_next,
             };
             for &b in &reverse_postorder(f) {
                 selected.insert(b, select_block(&mut cx, b, map));
             }
+        }
+        for n in 0..macro_next {
+            macro_names.insert(names.macro_fn(fid, n));
         }
         layout_function(
             f,
@@ -91,6 +98,7 @@ pub(crate) fn lower_module_opt_with_scc(
     let objective = names.objective();
     let ns = objective.strip_prefix("__").unwrap_or(&objective);
     protected.insert(format!("{ns}:__/load"));
+    protected.extend(macro_names);
     peephole::optimize(&mut out, &protected);
     (out, consts)
 }
@@ -734,6 +742,48 @@ export fn f() {
             lines.iter().any(|l| l.contains("run return run function")),
             "{out:?}"
         );
+    }
+
+    #[test]
+    fn macro_constant_splice_o2() {
+        let src = r##"
+export fn f() {
+    let m = -2147483647 - 1;
+    run "scoreboard players set #c res {m}";
+}
+"##;
+        let (out, _) = lower(src);
+        let lines = lines_of(&out);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.as_str() == "scoreboard players set #c res -2147483648"),
+            "{out:?}"
+        );
+        assert!(!out.keys().any(|k| k.contains("/m")), "{out:?}");
+    }
+
+    #[test]
+    fn macro_call_o2() {
+        let src = r##"
+export fn f(a: int) {
+    run "say {a} {a}";
+}
+"##;
+        let (out, _) = lower(src);
+        let lines = lines_of(&out);
+        let stores = lines
+            .iter()
+            .filter(|l| l.starts_with("execute store result storage d:__ m.v"))
+            .count();
+        assert_eq!(stores, 1, "{out:?}");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.as_str() == "function d:__/f0/m0 with storage d:__ m"),
+            "{out:?}"
+        );
+        assert_eq!(out["d:__/f0/m0"], vec!["$say $(v0) $(v0)".to_string()]);
     }
 
     #[test]

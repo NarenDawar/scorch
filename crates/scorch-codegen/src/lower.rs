@@ -2,12 +2,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scorch_ir::callgraph::{is_recursive_call, scc_ids};
 use scorch_ir::ir::{
-    BinOp, BlockCall, BlockId, CmpOp, Function, Inst, InstKind, Module, RawPart, Terminator,
+    BinOp, BlockCall, BlockId, CmpOp, Function, Inst, InstKind, Module, Terminator, Value,
 };
 use scorch_sema::FuncId;
 use scorch_syntax::span::{SourceMap, Span};
 
 use crate::liveness::Liveness;
+use crate::macros::{self, MacroCall, RawText};
 use crate::names::Names;
 
 type Lowered = BTreeMap<String, Vec<String>>;
@@ -28,6 +29,8 @@ pub(crate) fn lower_module_with_scc(
     for (fi, func) in m.funcs.iter().enumerate() {
         let f = FuncId(fi as u32);
         let live = Liveness::compute(func);
+        let consts = macros::const_values(func);
+        let mut macro_next = 0u32;
         let mut edge_next = 0u32;
         for (bi, block) in func.blocks.iter().enumerate() {
             let mut lines = Vec::new();
@@ -48,6 +51,9 @@ pub(crate) fn lower_module_with_scc(
                     f,
                     &obj,
                     names,
+                    &consts,
+                    &mut macro_next,
+                    &mut out,
                     &mut lines,
                 );
             }
@@ -142,6 +148,9 @@ fn lower_inst(
     f: FuncId,
     obj: &str,
     names: &Names,
+    consts: &BTreeMap<Value, i32>,
+    macro_next: &mut u32,
+    out_map: &mut Lowered,
     out: &mut Vec<String>,
 ) {
     let res = inst.result.map(|v| names.value(f, v));
@@ -259,27 +268,49 @@ fn lower_inst(
                 "scoreboard players operation {holder} {target} = {val} {obj}"
             ));
         }
-        InstKind::RawCmd(parts) => out.push(raw_text(parts)),
+        InstKind::RawCmd(parts) => match macros::resolve_raw(parts, consts) {
+            RawText::Plain(text) => out.push(text),
+            RawText::Macro { values, template } => {
+                let holders: Vec<String> =
+                    values.iter().map(|&v| names.value(f, v)).collect();
+                let emitted = macros::emit_macro_call(
+                    names,
+                    f,
+                    obj,
+                    macro_next,
+                    &holders,
+                    &template,
+                    MacroCall::Cmd,
+                    out,
+                );
+                out_map.insert(emitted.loc, vec![emitted.file_line]);
+            }
+        },
         InstKind::RawTest(parts) => {
             if let Some(v) = res {
-                let s = raw_text(parts);
-                out.push(format!(
-                    "execute store success score {v} {obj} if {s}"
-                ));
+                match macros::resolve_raw(parts, consts) {
+                    RawText::Plain(text) => {
+                        out.push(format!("execute store success score {v} {obj} if {text}"));
+                    }
+                    RawText::Macro { values, template } => {
+                        let holders: Vec<String> =
+                            values.iter().map(|&v| names.value(f, v)).collect();
+                        let emitted = macros::emit_macro_call(
+                            names,
+                            f,
+                            obj,
+                            macro_next,
+                            &holders,
+                            &template,
+                            MacroCall::Test { dest: &v },
+                            out,
+                        );
+                        out_map.insert(emitted.loc, vec![emitted.file_line]);
+                    }
+                }
             }
         }
     }
-}
-
-pub(crate) fn raw_text(parts: &[RawPart]) -> String {
-    let mut out = String::new();
-    for part in parts {
-        match part {
-            RawPart::Lit(s) => out.push_str(s),
-            RawPart::Val(_) => panic!("interpolation codegen arrives in Task 5 part B"),
-        }
-    }
-    out
 }
 
 fn bin_op(op: BinOp) -> &'static str {
@@ -528,6 +559,84 @@ fn f(a: int) -> int {
                 "# main.sco:4".to_string(),
                 "# main.sco:5".to_string(),
             ]
+        );
+    }
+
+    #[test]
+    fn interp_literal_braces_verbatim() {
+        let src = r#"
+fn f() {
+    run "tellraw @a {\"text\":\"hi\"}";
+    run "data merge storage t:x {Count:1b}";
+}
+"#;
+        let out = compile(src);
+        insta::assert_snapshot!(render(&out));
+    }
+
+    #[test]
+    fn macro_constant_splice() {
+        let src = r#"
+const W: int = 7;
+fn f() {
+    run "say {W}";
+}
+"#;
+        let out = compile(src);
+        assert!(!out.keys().any(|k| k.contains("/m")), "{out:?}");
+        assert!(out.values().flatten().any(|l| l == "say 7"), "{out:?}");
+        insta::assert_snapshot!("macro_constant_splice", render(&out));
+    }
+
+    #[test]
+    fn macro_calls_one_and_two_values() {
+        let src = r#"
+fn one(a: int) {
+    run "say {a}";
+}
+fn two(a: int, b: int) {
+    run "tp @s {a} 64 {b} {a}";
+}
+"#;
+        let out = compile(src);
+        assert_eq!(out["d:__/f0/m0"], vec!["$say $(v0)".to_string()]);
+        assert_eq!(
+            out["d:__/f1/m0"],
+            vec!["$tp @s $(v0) 64 $(v1) $(v0)".to_string()]
+        );
+        let one_stores = out["d:__/f0/b0"]
+            .iter()
+            .filter(|l| l.contains("storage d:__ m.v"))
+            .count();
+        let two_stores = out["d:__/f1/b0"]
+            .iter()
+            .filter(|l| l.contains("storage d:__ m.v"))
+            .count();
+        assert_eq!(one_stores, 1, "{out:?}");
+        assert_eq!(two_stores, 2, "{out:?}");
+        insta::assert_snapshot!("macro_calls_one_and_two_values", render(&out));
+    }
+
+    #[test]
+    fn macro_test_call_lines() {
+        let src = r#"
+fn f(n: int) {
+    if test("score #k res matches {n}") {
+        run "say 1";
+    }
+}
+"#;
+        let out = compile(src);
+        assert_eq!(
+            out["d:__/f0/m0"],
+            vec!["$return run execute if score #k res matches $(v0)".to_string()]
+        );
+        assert!(
+            out.values().flatten().any(|l| {
+                l.starts_with("execute store result score $f0.")
+                    && l.ends_with("run function d:__/f0/m0 with storage d:__ m")
+            }),
+            "{out:?}"
         );
     }
 }

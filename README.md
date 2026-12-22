@@ -39,6 +39,36 @@ scoreboard players get $add.ret __demo
 The call may overwrite the argument holders, so set them again before the next
 call.
 
+## Interpolating values into commands
+
+Inside a `run` or `test` string, `{name}` where `name` is an `int` local,
+parameter or top-level `const` interpolates its decimal value. Any other brace
+text (such as JSON `{"text":"hi"}` or NBT `{Count:1b}`) stays literal:
+
+```sco
+const W: int = 7;
+
+export fn main() {
+    for i in 0..3 {
+        let v = i * i - 5;
+        run "scoreboard players set #p{i} res {v}";
+    }
+    run "say {W}";
+}
+```
+
+A value known at compile time (a `const`, or a local defined by a constant
+expression at `-O1`/`-O2`) is spliced directly into the command text, so
+`run "say {W}"` emits `say 7` and no macro function. When at least one value is
+only known at run time, Scorch stores the values in storage `<ns>:__ m.v0`,
+`m.v1`, ... and calls a generated macro function
+`<ns>:__/f<F>/m<n> with storage <ns>:__ m`; the macro file holds the command
+with `$(v0)`, `$(v1)`, ... placeholders. An interpolated `test("... {n} ...")`
+becomes a macro returning 1 or 0, stored with
+`execute store result score ... run function ... with storage`. Literal text
+containing `$(` is not escaped in a macro template: it is treated as a macro
+placeholder when the macro runs.
+
 ## End-to-end tests
 
 The programs under `crates/scorch-cli/tests/programs/*.sco` are data-driven tests

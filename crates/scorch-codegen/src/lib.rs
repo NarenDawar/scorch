@@ -5,6 +5,7 @@ pub mod isel;
 pub mod layout;
 pub mod liveness;
 pub mod lower;
+pub mod macros;
 pub mod names;
 pub mod opt_lower;
 pub mod peephole;
