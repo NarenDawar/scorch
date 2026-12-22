@@ -116,6 +116,7 @@ fn collect_cmd_keys(cmd: &Cmd, keys: &mut BTreeSet<(String, String)>) {
         | Cmd::ReturnFail
         | Cmd::Raw(_)
         | Cmd::FunctionWith { .. }
+        | Cmd::DataCopy { .. }
         | Cmd::DataModify { .. }
         | Cmd::DataRemove { .. }
         | Cmd::DataGet { .. }
@@ -385,7 +386,7 @@ fn benchmarks_agree_with_simulator() {
         .filter(|path| path.is_dir())
         .collect();
     dirs.sort();
-    assert_eq!(dirs.len(), 9, "expected 9 benchmarks in {}", bench_root.display());
+    assert_eq!(dirs.len(), 12, "expected 12 benchmarks in {}", bench_root.display());
 
     let calls = vec!["main".to_string()];
     for dir in dirs {

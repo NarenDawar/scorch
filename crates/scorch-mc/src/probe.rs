@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use crate::McServer;
 
-const HOLDERS: [&str; 77] = [
+const HOLDERS: [&str; 80] = [
     "q1_a",
     "q1_b",
     "q1_c",
@@ -83,6 +83,9 @@ const HOLDERS: [&str; 77] = [
     "ar_deep",
     "ar_cost7",
     "ar_cost8",
+    "ar_copy",
+    "ar_copy8",
+    "ar_copy9",
 ];
 
 const GAMERULE: &str = "max_command_sequence_length";
@@ -107,7 +110,7 @@ pub fn run(server: &mut McServer, repo_root: &Path) -> io::Result<Vec<(String, S
         "div", "divzero", "addneg", "overflow", "store", "retrun", "unset",
         "addmax", "removemax", "addzero", "matches_neg", "unless_eq",
         "st_prep", "mc_prep", "mc_values", "mc_test",
-        "ar_prep", "ar_read",
+        "ar_prep", "ar_read", "ar_copy",
     ] {
         cmd(server, &mut rows, &format!("function probe:{function}"))?;
     }
@@ -142,6 +145,8 @@ pub fn run(server: &mut McServer, repo_root: &Path) -> io::Result<Vec<(String, S
         "mc_tcost_miss",
         "ar_cost7",
         "ar_cost8",
+        "ar_copy8",
+        "ar_copy9",
     ] {
         cmd(server, &mut rows, &format!("function probe:{function}"))?;
     }
@@ -188,7 +193,7 @@ mod tests {
 
     #[test]
     fn holder_list_complete() {
-        assert_eq!(HOLDERS.len(), 77);
+        assert_eq!(HOLDERS.len(), 80);
         let unique: HashSet<&str> = HOLDERS.into_iter().collect();
         assert_eq!(unique.len(), HOLDERS.len());
     }

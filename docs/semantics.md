@@ -29,5 +29,6 @@ Measured 2026-12-18 on a vanilla 26.4.1 server with `cargo run -p scorch-mc -- p
 | Q23 | Multi-line macro function (2026-12-22, limit 10) | A 7-line body leaves room for one more command, an 8-line body does not: cost is exactly **1 + body lines**. `return run` inside it skips the rest of the body | Several array accesses share one macro function; each extra access costs only its own line. |
 | Q24 | Changing the storage while a macro function runs (2026-12-22) | `$(i)` keeps the value it had at the call (3, after the body set it to 4) | A macro body may call code that reuses the same storage keys. |
 | Q25 | Nested macro calls (2026-12-22) | A macro function calling itself through `return run function … with storage` ran 20,000 levels | Loops may go through a macro function on every iteration. |
+| Q26 | `data modify storage A p set from storage B q` (2026-12-22, limit 10) | Copies the value (4 arrives as 4) and costs **1**: 8 copies leave room for one more command, 9 do not | Used by hand-written benchmark references; the simulator charges 1. |
 
 Raw reply worth knowing: running a function over RCON whose last executed command is a `return` prints `Function <name> returned <n>`.

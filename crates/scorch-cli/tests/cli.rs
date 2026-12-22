@@ -343,7 +343,7 @@ fn bench_all_outputs_match() {
         .join("..")
         .join("bench");
     let rows = scorch_cli::bench::run_bench(&dir).expect("benchmarks pass");
-    assert_eq!(rows.len(), 9, "expected 9 benchmarks");
+    assert_eq!(rows.len(), 12, "expected 12 benchmarks");
     for row in &rows {
         assert!(
             row.o2 < row.o0,

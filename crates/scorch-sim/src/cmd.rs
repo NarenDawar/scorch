@@ -16,6 +16,13 @@ pub enum Cmd {
         storage: String,
         path: Option<Path>,
     },
+    /// `data modify storage <to> <path> set from storage <from> <path>`
+    DataCopy {
+        storage: String,
+        path: Path,
+        from_storage: String,
+        from_path: Path,
+    },
     DataModify {
         storage: String,
         path: Path,

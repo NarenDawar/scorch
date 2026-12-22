@@ -250,6 +250,19 @@ fn parse_data(line: &str, toks: &[Tok<'_>]) -> Result<Cmd, ParseError> {
         .text;
     match action {
         "modify" => {
+            if toks.len() == 10
+                && toks[2].text == "storage"
+                && toks[5].text == "set"
+                && toks[6].text == "from"
+                && toks[7].text == "storage"
+            {
+                return Ok(Cmd::DataCopy {
+                    storage: toks[3].text.to_string(),
+                    path: parse_path_token(toks[4].text)?,
+                    from_storage: toks[8].text.to_string(),
+                    from_path: parse_path_token(toks[9].text)?,
+                });
+            }
             if toks.len() < 8
                 || toks.get(2).is_none_or(|t| t.text != "storage")
                 || toks.get(6).is_none_or(|t| t.text != "value")

@@ -2,6 +2,7 @@
 // expect: #read_neg res = 0
 // expect: #read_n res = 0
 // expect: #read_min res = 0
+// expect: #sum res = 90
 
 #[load]
 fn init() {
@@ -30,4 +31,5 @@ export fn main() {
     a[neg] = 99;
     a[n] = 99;
     a[min] = 99;
+    score("#sum", "res") = a[0] + a[1] + a[2] + b[0] + b[1] + b[2];
 }
