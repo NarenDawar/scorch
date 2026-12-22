@@ -37,6 +37,13 @@ fn scoreboard_write_holder(line: &str) -> Option<String> {
     }
 }
 
+/// The second holder of a swap, which is written too.
+fn swapped_holder(command: &str) -> Option<String> {
+    let tokens: Vec<&str> = command.split_whitespace().collect();
+    (tokens.len() > 6 && tokens[0] == "scoreboard" && tokens[5] == "><")
+        .then(|| tokens[6].to_string())
+}
+
 fn execute_store_holders(line: &str) -> Vec<String> {
     let tokens: Vec<&str> = line.split_whitespace().collect();
     let mut out = Vec::new();
@@ -59,6 +66,7 @@ fn collect_written(command: &str, out: &mut Vec<String>) {
     if let Some(holder) = scoreboard_write_holder(command) {
         out.push(holder);
     }
+    out.extend(swapped_holder(command));
     out.extend(execute_store_holders(command));
 }
 
