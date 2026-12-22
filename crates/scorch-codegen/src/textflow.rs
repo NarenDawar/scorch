@@ -66,16 +66,16 @@ pub fn pure_target(line: &str) -> Option<&str> {
     }
 }
 
-/// Whether a line sets `holder` in every case, whatever it was before.
-pub fn defines(line: &str, holder: &str) -> bool {
+/// The holder a line sets in every case, whatever it was before.
+pub fn defined(line: &str) -> Option<&str> {
     let t: Vec<&str> = line.split_whitespace().collect();
-    let once = t.iter().filter(|t| **t == holder).count() == 1;
-    once && match t[..] {
+    let to = match t[..] {
         ["scoreboard", "players", "set", to, ..]
         | ["scoreboard", "players", "operation", to, _, "=", ..]
-        | ["execute", "store", "result" | "success", "score", to, ..] => to == holder,
-        _ => false,
-    }
+        | ["execute", "store", "result" | "success", "score", to, ..] => to,
+        _ => return None,
+    };
+    (t.iter().filter(|t| **t == to).count() == 1).then_some(to)
 }
 
 type Holders = BTreeSet<String>;
@@ -93,46 +93,71 @@ impl Liveness {
             read_from: BTreeMap::new(),
             read_after: BTreeMap::new(),
         };
-        loop {
-            let mut changed = false;
-            for (name, lines) in files {
-                let mut calls = Vec::new();
-                let (at_start, _) = live.scan(name, lines, |callee, after| {
-                    calls.push((callee.to_string(), after.clone()));
-                });
-                for (callee, after) in calls {
-                    let old = live.read_after.entry(callee).or_default();
-                    let before = old.len();
-                    old.extend(after);
-                    changed |= old.len() != before;
-                }
-                let old = live.read_from.insert(name.clone(), at_start.clone());
-                changed |= old.is_none_or(|old| old != at_start);
-            }
-            if !changed {
-                return live;
+        let mut callers: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for (name, lines) in files {
+            for (callee, _) in lines.iter().filter_map(|line| call(line)) {
+                callers.entry(callee).or_default().insert(name);
             }
         }
+        // A file is scanned again when more is read after it or by one it calls.
+        let mut work: BTreeSet<&str> = files.keys().map(String::as_str).collect();
+        while let Some(name) = work.pop_last() {
+            let Some((name, lines)) = files.get_key_value(name) else {
+                continue;
+            };
+            let mut calls = Vec::new();
+            let on_call = |callee: &str, after: &Holders| {
+                calls.push((callee.to_string(), after.clone()));
+            };
+            let at_start = live.scan(name, lines, on_call, |_, _| {});
+            for (callee, after) in calls {
+                let Some((callee, _)) = files.get_key_value(&callee) else {
+                    continue;
+                };
+                let old = live.read_after.entry(callee.clone()).or_default();
+                let before = old.len();
+                old.extend(after);
+                if old.len() != before {
+                    work.insert(callee);
+                }
+            }
+            if live.read_from.get(name) != Some(&at_start) {
+                live.read_from.insert(name.clone(), at_start);
+                work.extend(callers.get(name.as_str()).into_iter().flatten());
+            }
+        }
+        live
     }
 
-    /// For every line, the holders read after it.
-    pub fn after_lines(&self, name: &str, lines: &[String]) -> Vec<Holders> {
-        self.scan(name, lines, |_, _| {}).1
+    /// For every line, whether the holder `of` picks from it is read after it.
+    pub fn read_later(
+        &self,
+        name: &str,
+        lines: &[String],
+        of: fn(&str) -> Option<&str>,
+    ) -> Vec<bool> {
+        let mut out = vec![false; lines.len()];
+        let at_line = |i: usize, live: &Holders| {
+            out[i] = of(&lines[i]).is_some_and(|holder| live.contains(holder));
+        };
+        self.scan(name, lines, |_, _| {}, at_line);
+        out
     }
 
-    /// Walks a file backwards. Returns the holders read from its start on and, for
-    /// every line, those read after it. A write nobody reads counts as removed.
+    /// Walks a file backwards and returns the holders read from its start on. Calls
+    /// `at_line` with those read after each line. A write nobody reads counts as
+    /// removed.
     fn scan(
         &self,
         name: &str,
         lines: &[String],
         mut on_call: impl FnMut(&str, &Holders),
-    ) -> (Holders, Vec<Holders>) {
+        mut at_line: impl FnMut(usize, &Holders),
+    ) -> Holders {
         let at_end = self.read_after.get(name).cloned().unwrap_or_default();
         let mut live = at_end.clone();
-        let mut after = Vec::with_capacity(lines.len());
-        for line in lines.iter().rev() {
-            after.push(live.clone());
+        for (i, line) in lines.iter().enumerate().rev() {
+            at_line(i, &live);
             if let Some(holder) = pure_target(line) {
                 if !live.contains(holder) {
                     continue;
@@ -145,7 +170,10 @@ impl Liveness {
                 continue;
             }
             // The line writes its result last, so anything it runs can still read it.
-            live.retain(|holder| !defines(line, holder));
+            let result = defined(line);
+            if let Some(holder) = result {
+                live.remove(holder);
+            }
             if let Some((callee, returns)) = call(line) {
                 on_call(callee, if returns { &at_end } else { &live });
                 live.extend(self.read_from.get(callee).into_iter().flatten().cloned());
@@ -154,11 +182,10 @@ impl Liveness {
                 live.extend(at_end.iter().cloned());
             }
             let tokens = command(line).split_whitespace();
-            let reads = tokens.filter(|t| is_private(t) && !defines(line, t));
+            let reads = tokens.filter(|t| is_private(t) && Some(*t) != result);
             live.extend(reads.map(str::to_string));
         }
-        after.reverse();
-        (live, after)
+        live
     }
 }
 
@@ -166,10 +193,10 @@ impl Liveness {
 pub fn remove_dead_writes(files: &mut Files) {
     let live = Liveness::of(files);
     for (name, lines) in files.iter_mut() {
-        let mut after = live.after_lines(name, lines).into_iter();
+        let mut read = live.read_later(name, lines, pure_target).into_iter();
         lines.retain(|line| {
-            let after = after.next().expect("one set per line");
-            pure_target(line).is_none_or(|holder| after.contains(holder))
+            let read = read.next().expect("one answer per line");
+            read || pure_target(line).is_none()
         });
     }
 }

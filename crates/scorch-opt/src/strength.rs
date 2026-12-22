@@ -572,7 +572,102 @@ fn process_header(
         replace_all_uses(f, cand.d, p);
         remove_def(f, cand.d);
     }
+    for (&(i, k, b), &p) in &groups {
+        if k == 1 {
+            reuse_after_loop(f, &loop_blocks, i, b, p);
+        }
+    }
+    keep_test_last(f, l_idx);
+    for (source, _) in edges.others {
+        keep_test_last(f, source.0 as usize);
+    }
     true
+}
+
+/// `p` is `i + b` inside a loop. A block after the loop that takes the last `i` as a
+/// param `q` and only computes `q + b` from it takes that value instead, if it exists
+/// already on every way in.
+fn reuse_after_loop(
+    f: &mut Function,
+    loop_blocks: &HashSet<usize>,
+    i: Value,
+    b: i32,
+    p: Value,
+) {
+    let consts = const_map(f);
+    let defs = snapshot_defs(f);
+    for x in (1..f.blocks.len()).filter(|x| !loop_blocks.contains(x)) {
+        let edges = incoming_edges(f, BlockId(x as u32));
+        if !edges.iter().any(|(source, _)| loop_blocks.contains(&(source.0 as usize))) {
+            continue;
+        }
+        for pos in 0..f.blocks[x].params.len() {
+            let q = f.blocks[x].params[pos];
+            let mut users = f
+                .blocks
+                .iter()
+                .flat_map(|block| &block.insts)
+                .filter(|inst| inst_uses_value(&inst.kind, q));
+            let (Some(user), None) = (users.next(), users.next()) else {
+                continue;
+            };
+            if f.blocks.iter().any(|block| term_uses_value(&block.term, q)) {
+                continue;
+            }
+            let Some(d) = user.result else {
+                continue;
+            };
+            if plus_const(&consts, &user.kind) != Some((q, b)) {
+                continue;
+            }
+            let on_edge = |&(source, slot): &(BlockId, Slot)| {
+                let arg = call_ref(&f.blocks[source.0 as usize].term, slot).args[pos];
+                if arg == i {
+                    return Some(p);
+                }
+                let (base, n) = plus_const(&consts, &defs.get(&arg)?.kind)?;
+                (n.wrapping_add(b) == 0).then_some(base)
+            };
+            let Some(args) = edges.iter().map(on_edge).collect::<Option<Vec<Value>>>() else {
+                continue;
+            };
+            for ((source, slot), arg) in edges.iter().zip(args) {
+                call_mut(&mut f.blocks[source.0 as usize].term, *slot).args[pos] = arg;
+            }
+            replace_all_uses(f, d, q);
+            remove_def(f, d);
+        }
+    }
+}
+
+/// `(x, n)` if an instruction computes `x + n` for a constant `n`.
+fn plus_const(consts: &HashMap<Value, i32>, kind: &InstKind) -> Option<(Value, i32)> {
+    match kind {
+        InstKind::Binary(BinOp::Add, a, n) if consts.contains_key(n) => Some((*a, consts[n])),
+        InstKind::Binary(BinOp::Add, n, a) if consts.contains_key(n) => Some((*a, consts[n])),
+        InstKind::Binary(BinOp::Sub, a, n) if consts.contains_key(n) => {
+            Some((*a, consts[n].wrapping_neg()))
+        }
+        _ => None,
+    }
+}
+
+/// Moves a block's branch test behind the instructions added after it, because only
+/// a test directly before the branch becomes part of it.
+fn keep_test_last(f: &mut Function, block_idx: usize) {
+    let block = &mut f.blocks[block_idx];
+    let Terminator::Branch { cond, .. } = &block.term else {
+        return;
+    };
+    let cond = *cond;
+    let Some(at) = block.insts.iter().position(|inst| {
+        inst.result == Some(cond) && matches!(inst.kind, InstKind::Cmp(..) | InstKind::Not(_))
+    }) else {
+        return;
+    };
+    if !block.insts[at + 1..].iter().any(|inst| inst_uses_value(&inst.kind, cond)) {
+        block.insts[at..].rotate_left(1);
+    }
 }
 
 #[cfg(test)]
@@ -585,7 +680,7 @@ mod tests {
     use super::Strength;
     use crate::dce::Dce;
     use crate::test_support::compile;
-    use crate::Pass;
+    use crate::{OptLevel, Pass, optimize};
 
     fn find_func<'a>(m: &'a Module, name: &str) -> &'a Function {
         m.funcs
@@ -662,6 +757,51 @@ fn f(n: int) -> int {
                 run_fn(&after, "f", &[n]),
                 "n = {n}"
             );
+        }
+    }
+
+    #[test]
+    fn stepped_index_is_reused_after_the_loop() {
+        // `j + 1` is known on every way out of the first loop. The second one can
+        // also be left with a `j` that never was a loop variable.
+        for (start, reused) in [("n - 1", true), ("n * 2", false)] {
+            let src = format!(
+                r#"
+var a: [int; 8];
+
+export fn main(n: int) -> int {{
+    a[2] = 5;
+    a[1] = 9;
+    var j = {start};
+    while j >= 0 && a[j] > 3 {{
+        a[j + 1] = a[j];
+        j -= 1;
+    }}
+    a[j + 1] = 7;
+    return a[0] + a[1] * 10 + a[2] * 100 + a[3] * 1000;
+}}
+"#
+            );
+            let mut plain = compile(&src);
+            optimize(&mut plain, OptLevel::O1);
+            let mut opt = compile(&src);
+            optimize(&mut opt, OptLevel::O2);
+            for n in [-1, 0, 1, 2, 3, 4, 20] {
+                assert_eq!(
+                    run_fn(&plain, "main", &[n]),
+                    run_fn(&opt, "main", &[n]),
+                    "n = {n}"
+                );
+            }
+            let f = &opt.funcs[0];
+            let consts = crate::const_map(f);
+            let adds_one = f
+                .blocks
+                .iter()
+                .flat_map(|b| &b.insts)
+                .filter(|inst| super::plus_const(&consts, &inst.kind).is_some_and(|(_, n)| n == 1))
+                .count();
+            assert_eq!(adds_one == 0, reused, "{start}");
         }
     }
 

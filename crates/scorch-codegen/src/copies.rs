@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use crate::macroize::written_holders;
-use crate::textflow::{Files, Liveness, call, command, defines, is_local, is_private, pure_target};
+use crate::textflow::{Files, Liveness, call, command, defined, is_local, is_private, pure_target};
 
 /// `(to, from)` of `scoreboard players operation <to> O = <from> O`.
 fn plain_copy(line: &str) -> Option<(&str, &str)> {
@@ -18,6 +18,11 @@ fn plain_copy(line: &str) -> Option<(&str, &str)> {
         }
         _ => None,
     }
+}
+
+/// The holder a plain copy reads.
+fn copied(line: &str) -> Option<&str> {
+    plain_copy(line).map(|(_, from)| from)
 }
 
 fn mentions(line: &str, holder: &str) -> bool {
@@ -69,8 +74,9 @@ fn read_originals(lines: &mut Vec<String>) {
 }
 
 /// For a copy `to = from` at line `at` whose `from` is not read later: computes the
-/// value in `to` directly. Returns the new lines, or `None` if that is not possible.
-fn compute_in_place(lines: &[String], at: usize) -> Option<Vec<String>> {
+/// value in `to` directly. Returns the first changed line and the new lines, or `None`
+/// if that is not possible.
+fn compute_in_place(lines: &[String], at: usize) -> Option<(usize, Vec<String>)> {
     let (to, from) = plain_copy(&lines[at])?;
     let mut without_copy = lines.to_vec();
     without_copy.remove(at);
@@ -85,7 +91,7 @@ fn compute_in_place(lines: &[String], at: usize) -> Option<Vec<String>> {
         {
             without_copy[last] =
                 format!("scoreboard players operation {to} {obj} {op} {from} {obj}");
-            return Some(without_copy);
+            return Some((last, without_copy));
         }
     }
     let mut chain = Vec::new();
@@ -100,7 +106,7 @@ fn compute_in_place(lines: &[String], at: usize) -> Option<Vec<String>> {
             continue;
         }
         chain.push(i);
-        if defines(line, from) {
+        if defined(line) == Some(from) {
             break;
         }
         if mentions(line, to) {
@@ -108,7 +114,7 @@ fn compute_in_place(lines: &[String], at: usize) -> Option<Vec<String>> {
         }
     }
     let first = *chain.last()?;
-    if !defines(&lines[first], from) {
+    if defined(&lines[first]) != Some(from) {
         return None;
     }
     others.reverse();
@@ -117,7 +123,7 @@ fn compute_in_place(lines: &[String], at: usize) -> Option<Vec<String>> {
         for i in chain {
             without_copy[i] = rename(&lines[i], from, to);
         }
-        return Some(without_copy);
+        return Some((first, without_copy));
     }
     // `to` is still used in between, so compute the value after that.
     let movable = chain.iter().all(|&i| pure_target(&lines[i]) == Some(from));
@@ -134,7 +140,7 @@ fn compute_in_place(lines: &[String], at: usize) -> Option<Vec<String>> {
     out.extend(others.iter().map(|&i| lines[i].clone()));
     out.extend(chain.iter().map(|&i| rename(&lines[i], from, to)));
     out.extend_from_slice(&lines[at + 1..]);
-    Some(out)
+    Some((first, out))
 }
 
 pub fn merge_copies(files: &mut Files) {
@@ -143,17 +149,19 @@ pub fn merge_copies(files: &mut Files) {
     }
     let live = Liveness::of(files);
     for (name, lines) in files.iter_mut() {
-        let mut at = 0;
-        while at < lines.len() {
-            if let Some((_, from)) = plain_copy(&lines[at])
-                && !live.after_lines(name, lines)[at].contains(from)
-                && let Some(better) = compute_in_place(lines, at)
+        let read_later = live.read_later(name, lines, copied);
+        // Backwards, because a change never makes more holders read after an earlier
+        // line. The lines it touched wait for the next round.
+        let mut at = lines.len();
+        while at > 0 {
+            at -= 1;
+            if plain_copy(&lines[at]).is_some()
+                && !read_later[at]
+                && let Some((first, better)) = compute_in_place(lines, at)
             {
                 *lines = better;
                 lines.retain(|line| plain_copy(line).is_none_or(|(to, from)| to != from));
-                at = 0;
-            } else {
-                at += 1;
+                at = first;
             }
         }
     }
