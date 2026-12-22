@@ -152,7 +152,8 @@ cargo test -p scorch-cli --test e2e
 - `-O2`: adds inlining, sparse conditional constant propagation, branch
   threading (removes the bool joins `&&` / `||` produce), tail duplication of
   tiny return blocks reached with constants (so `return 1` stores `1` directly),
-  reuse of array elements already loaded or stored, loop rotation (a small loop header is copied onto the loop entry so
+  reuse of array elements already loaded or stored, stepping values such as
+  `i * 3 - 7` by a constant instead of recomputing them, loop rotation (a small loop header is copied onto the loop entry so
   constants fold there) and unrolling of small constant-trip loops.
 
 The optimizing back end (`-O1`/`-O2`) does:
@@ -170,6 +171,9 @@ The optimizing back end (`-O1`/`-O2`) does:
 - arrays: range analysis removes bounds checks, one macro function serves
   neighbouring accesses, commands read elements directly, `a[i] += x` updates the
   element in place, and loops store the next index before the loop test;
+- copy merging across parameters and results, so a recursive call updates its
+  argument in place, and macro arguments copied inside storage when their value is
+  already there;
 - a text peephole pass: self-copy removal, swap-then-op (`x op= y` + swap
   through a temp becomes 3 commands), call forwarding, inlining a one-command
   `return run function` target, loop paste into the back-edge function, frame
@@ -188,13 +192,13 @@ simulator, checks the expected scores and counts executed commands:
 |---|---|---|---|---|
 | collatz | 1045 | 2804 | 893 | 0.85 |
 | fib_iter | 126 | 279 | 125 | 0.99 |
-| fib_rec | 4182 | 9525 | 6041 | 1.44 |
-| gcd | 23 | 52 | 21 | 0.91 |
+| fib_rec | 4182 | 9525 | 4182 | 1.00 |
+| gcd | 23 | 52 | 20 | 0.87 |
 | histogram | 1302 | 3646 | 1365 | 1.05 |
-| insertion_sort | 737 | 3142 | 1130 | 1.53 |
+| insertion_sort | 737 | 3142 | 848 | 1.15 |
 | is_prime | 703 | 1677 | 702 | 1.00 |
-| isqrt | 93 | 207 | 92 | 0.99 |
-| macro_tp | 85 | 186 | 101 | 1.19 |
+| isqrt | 93 | 207 | 91 | 0.98 |
+| macro_tp | 85 | 186 | 86 | 1.01 |
 | powmod | 104 | 298 | 104 | 1.00 |
 | sieve | 1342 | 3900 | 1343 | 1.00 |
 | sum_squares | 65 | 167 | 66 | 1.02 |
@@ -203,21 +207,12 @@ The `+1` on sum_squares is the copy of `#n` into a compiler holder, which keeps
 Scorch's "unset reads as 0" semantics (Q11): `execute if score` fails on an
 unset holder, so reading `#n bench` directly in the loop test would be unsound.
 
-The two milestone-3 benchmarks lose to hand-written packs. `fib_rec`: the
-reference keeps one storage frame per call and saves the partial sum into it,
-while Scorch saves whichever scores are live at each recursive call site and
-routes the argument and result through the `.p0`/`.ret` holders, a few copies
-per call. `macro_tp`: the reference steps `v` by 3 each iteration (strength
-reduction), Scorch recomputes `i * 3 - 7` with a multiply; strength reduction
-is not implemented yet.
-
-`insertion_sort` is the array benchmark that clearly loses: about 14 commands per
-shifted element against 9. The reference moves the "hole" index between two
-storage slots with one storage-to-storage copy; Scorch computes `j + 1` in a score
-and stores it again. The reference also compares two elements directly, while
-Scorch loads `a[j]` once and jumps through one more function. `histogram` pays one
-extra function call per pass in its first loop, whose body does arithmetic before
-it stores the index.
+`insertion_sort` has the same 9 commands per shifted element as the reference; the
+rest is spent around each insertion. The reference leaves the loop from inside when
+it reaches index 0, while Scorch copies the final index to the slot the last store
+uses and enters the loop through one more function. `histogram` pays one extra
+function call per pass in its first loop, whose body does arithmetic before it
+stores the index.
 
 ## Real-game agreement tests
 
@@ -231,7 +226,7 @@ cargo run -p scorch-mc -- setup
 cargo test -p scorch-mc --test realgame -- --ignored --test-threads=1
 ```
 
-Real-game status: **passing** on Minecraft Java 26.4.1 (2026-12-22, milestone 4: arrays included): all
+Real-game status: **passing** on Minecraft Java 26.4.1 (2026-12-22, milestone 5: stepped loops and cheaper recursion included): all
 expectations match both the expected values and the simulator.
 
 ## Differential tests
@@ -247,7 +242,8 @@ several processes.
 Milestone 1 (`-O0` compiler, simulator, harness), milestone 2 (optimizer,
 optimizing back end, benchmarks), milestone 3 (completeness: recursion, exported
 functions with parameters, interpolation through macros, diagnostics, loop
-rotation) and milestone 4 (arrays and their optimizations, loop unrolling) are
+rotation), milestone 4 (arrays and their optimizations, loop unrolling) and
+milestone 5 (stepped loop values, cheaper recursion and index handling) are
 complete.
 
 ## Known limitations
