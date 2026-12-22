@@ -2,6 +2,7 @@ pub mod cost;
 mod early_copy;
 mod early_index;
 pub mod emit;
+pub mod fuse;
 pub mod isel;
 pub mod layout;
 pub mod liveness;

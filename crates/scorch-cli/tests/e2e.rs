@@ -306,11 +306,11 @@ export fn main() {
     }
     // With n = 0 no iteration runs, so main costs 6 commands (1 for the call
     // itself, 3 setup lines, 1 failing entry test, 1 exit store). Each extra
-    // iteration adds exactly 8 commands: 2 for the loop test line
+    // iteration adds exactly 7 commands: 2 for the loop test line
     // (`execute if ... run return run function header`), 2 to store the index
-    // into macro storage, 1 for the macro call, and 3 macro-body lines (array
-    // load, add to the sum, increment the index).
-    assert_eq!(counts, vec![6, 14, 22, 30], "n = 0..=3");
+    // into macro storage, 1 for the macro call, and 2 macro-body lines (add
+    // the element to the sum, increment the index).
+    assert_eq!(counts, vec![6, 13, 20, 27], "n = 0..=3");
 }
 
 #[test]

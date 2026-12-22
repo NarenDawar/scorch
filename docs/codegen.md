@@ -122,6 +122,15 @@ With `O = __<ns>`, an array element is the score `$a.<name>.<i>`.
   refuses when a condition with a marker or `$a.` element and a command writing
   that array's element could alias, and with two commands when the first writes
   a register in the condition or one of its markers.
+- **Operand fusion (`fuse.rs`, `-O1`/`-O2`):** a load with exactly one use, in
+  the same block, with no possible change of the element in between (a store
+  that may alias, `run`, `test`, a call to an impure function) gets no
+  register. It moves to just before its user, which reads the element:
+  `x op= a[i]`, conditions, `score(..) = a[i]`, `b[j] = a[i]`. Conditions and
+  min/max need an index proven in range, since conditions fail on unset
+  holders. The destination of `d = x; d op= a[i]` must not share a register
+  with `i`. A load, an operation and a store on the same element become one
+  command on the element, with the bounds guard when the index is not proven.
 - A load whose result has no register (unused at `-O1`/`-O2`) emits nothing.
   Interpolated `run`/`test` macro files (`macros::emit_macro_call`) are
   unchanged and protected from layout and peephole; the marked-line macro pass

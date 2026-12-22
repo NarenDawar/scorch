@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scorch_ir::ir::{BinOp, BlockId, Function, InstKind, RawPart, Terminator, Value};
 
+use crate::fuse::Fusion;
 use crate::liveness::{
     block_calls, inst_uses, reverse_postorder, term_uses, Liveness,
 };
@@ -186,7 +187,7 @@ fn try_merge(uf: &mut UnionFind, interferes: &[BTreeSet<usize>], a: usize, b: us
     }
 }
 
-pub fn allocate(f: &Function, live: &Liveness) -> Alloc {
+pub fn allocate(f: &Function, live: &Liveness, fusion: &Fusion) -> Alloc {
     let nvals = f.value_types.len();
     let rpo = reverse_postorder(f);
     let mut live_block = vec![false; f.blocks.len()];
@@ -219,7 +220,11 @@ pub fn allocate(f: &Function, live: &Liveness) -> Alloc {
     }
     let mut candidate = vec![false; nvals];
     for (v, slot) in candidate.iter_mut().enumerate() {
-        *slot = defined[v] && !fused[v] && !is_immediate_only(f, Value(v as u32));
+        let value = Value(v as u32);
+        *slot = defined[v]
+            && !fused[v]
+            && fusion.has_register(value)
+            && !is_immediate_only(f, value);
     }
     let mut interferes: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); nvals];
     for (bi, block) in f.blocks.iter().enumerate() {
@@ -232,6 +237,12 @@ pub fn allocate(f: &Function, live: &Liveness) -> Alloc {
                 if v != r {
                     add_interference(&mut interferes, &candidate, r, v);
                 }
+            }
+            // `d = x; d op= a[i]` writes d before it reads i.
+            if let InstKind::Binary(_, _, b) = &inst.kind
+                && let Some(e) = fusion.load(*b)
+            {
+                add_interference(&mut interferes, &candidate, r, e.index);
             }
             match &inst.kind {
                 InstKind::Binary(op, _, b)
@@ -411,6 +422,7 @@ pub fn check_alloc(
     f: &Function,
     live: &Liveness,
     alloc: &Alloc,
+    fusion: &Fusion,
 ) -> Result<(), String> {
     let reg = |v: Value| -> Option<u32> {
         alloc.reg_of.get(v.0 as usize).copied().flatten()
@@ -446,9 +458,22 @@ pub fn check_alloc(
             }
             check_point(&point, format!("b{bi} after inst {ii}"))?;
             if let Some(r) = inst.result {
+                if let InstKind::Binary(_, _, b) = &inst.kind
+                    && let Some(e) = fusion.load(*b)
+                    && reg(r).is_some()
+                    && reg(r) == reg(e.index)
+                {
+                    return Err(format!(
+                        "{}: result v{} and element index v{} share register after b{bi} inst {ii}",
+                        f.name, r.0, e.index.0
+                    ));
+                }
                 match &inst.kind {
                     InstKind::Binary(op, a, b)
-                        if !is_commutative(*op) && *a != *b && !is_immediate_only(f, *b) =>
+                        if !is_commutative(*op)
+                            && *a != *b
+                            && fusion.has_register(*b)
+                            && !is_immediate_only(f, *b) =>
                     {
                         if reg(r) == reg(*b) {
                             return Err(format!(
@@ -643,8 +668,8 @@ export fn f() -> int {
         let (m, out) = lower_o2(src);
         let f = find_fn(&m, "f");
         let live = Liveness::compute(f);
-        let alloc = allocate(f, &live);
-        assert_eq!(check_alloc(f, &live, &alloc), Ok(()));
+        let alloc = allocate(f, &live, &Fusion::default());
+        assert_eq!(check_alloc(f, &live, &alloc, &Fusion::default()), Ok(()));
         let (bi, ii) = find_inst(f, |k| matches!(k, InstKind::Binary(BinOp::Mul, _, _)));
         let inst = &f.blocks[bi.0 as usize].insts[ii];
         let InstKind::Binary(BinOp::Mul, a, b) = &inst.kind else {
@@ -694,8 +719,8 @@ export fn f() -> int {
         let (m, out) = lower_o2(src);
         let f = find_fn(&m, "f");
         let live = Liveness::compute(f);
-        let alloc = allocate(f, &live);
-        assert_eq!(check_alloc(f, &live, &alloc), Ok(()));
+        let alloc = allocate(f, &live, &Fusion::default());
+        assert_eq!(check_alloc(f, &live, &alloc, &Fusion::default()), Ok(()));
         let x = value_defined_by(f, |k| matches!(k, InstKind::ScoreLoad { holder, .. } if holder == "#x"));
         let q = value_defined_by(f, |k| matches!(k, InstKind::ScoreLoad { holder, .. } if holder == "#q"));
         let (bi, ii) = find_inst(f, |k| matches!(k, InstKind::Binary(BinOp::Add, _, _)));
@@ -736,8 +761,8 @@ export fn f() -> int {
         let (m, _out) = lower_o2(src);
         let f = find_fn(&m, "f");
         let live = Liveness::compute(f);
-        let alloc = allocate(f, &live);
-        assert_eq!(check_alloc(f, &live, &alloc), Ok(()));
+        let alloc = allocate(f, &live, &Fusion::default());
+        assert_eq!(check_alloc(f, &live, &alloc, &Fusion::default()), Ok(()));
         let q = value_defined_by(f, |k| matches!(k, InstKind::ScoreLoad { holder, .. } if holder == "#q"));
         let (bi, ii) = find_inst(f, |k| matches!(k, InstKind::Binary(BinOp::Sub, _, _)));
         let inst = &f.blocks[bi.0 as usize].insts[ii];
@@ -783,8 +808,8 @@ fn sum_squares(n: int) -> int {
         );
         let f = find_fn(&m, "sum_squares");
         let live = Liveness::compute(f);
-        let alloc = allocate(f, &live);
-        assert_eq!(check_alloc(f, &live, &alloc), Ok(()));
+        let alloc = allocate(f, &live, &Fusion::default());
+        assert_eq!(check_alloc(f, &live, &alloc, &Fusion::default()), Ok(()));
         let mut differing = 0usize;
         for block in &f.blocks {
             for call in calls(block) {
@@ -811,8 +836,8 @@ fn sum_squares(n: int) -> int {
         let m = compile_o2(&text);
         let f = find_fn(&m, "swap");
         let live = Liveness::compute(f);
-        let alloc = allocate(f, &live);
-        assert_eq!(check_alloc(f, &live, &alloc), Ok(()));
+        let alloc = allocate(f, &live, &Fusion::default());
+        assert_eq!(check_alloc(f, &live, &alloc, &Fusion::default()), Ok(()));
         let header = loop_header(f);
         let params = &f.blocks[header.0 as usize].params;
         assert!(params.len() >= 2);
@@ -849,8 +874,8 @@ fn fib(n: int) -> int {
         );
         let f = find_fn(&m, "fib");
         let live = Liveness::compute(f);
-        let alloc = allocate(f, &live);
-        assert_eq!(check_alloc(f, &live, &alloc), Ok(()));
+        let alloc = allocate(f, &live, &Fusion::default());
+        assert_eq!(check_alloc(f, &live, &alloc, &Fusion::default()), Ok(()));
         let header = loop_header(f);
         let params = &f.blocks[header.0 as usize].params;
         assert!(!params.is_empty());
@@ -886,9 +911,9 @@ fn fib(n: int) -> int {
             let m = compile_o2(&text);
             for f in &m.funcs {
                 let live = Liveness::compute(f);
-                let alloc = allocate(f, &live);
+                let alloc = allocate(f, &live, &Fusion::default());
                 assert_eq!(
-                    check_alloc(f, &live, &alloc),
+                    check_alloc(f, &live, &alloc, &Fusion::default()),
                     Ok(()),
                     "{}: function {}",
                     file.display(),
@@ -947,7 +972,7 @@ fn fib(n: int) -> int {
         assert!(is_immediate_only(&f, iconst(&f, 7)));
         let f = first(r##"fn f(a: int) { run "say {a}"; }"##);
         let live = Liveness::compute(&f);
-        let alloc = allocate(&f, &live);
+        let alloc = allocate(&f, &live, &Fusion::default());
         assert!(
             alloc.reg_of[f.blocks[0].params[0].0 as usize].is_some(),
             "non-constant interpolated value needs a register"
@@ -1028,7 +1053,7 @@ fn fib(n: int) -> int {
         };
         let r = inst.result.expect("result");
         let live = Liveness::compute(&f);
-        let alloc = allocate(&f, &live);
+        let alloc = allocate(&f, &live, &Fusion::default());
         assert_ne!(
             alloc.reg_of[r.0 as usize],
             alloc.reg_of[b.0 as usize]
@@ -1045,7 +1070,7 @@ fn fib(n: int) -> int {
         };
         let r = inst.result.expect("result");
         let live = Liveness::compute(&f);
-        let alloc = allocate(&f, &live);
+        let alloc = allocate(&f, &live, &Fusion::default());
         assert_ne!(
             alloc.reg_of[r.0 as usize],
             alloc.reg_of[a.0 as usize]
@@ -1069,7 +1094,7 @@ fn fib(n: int) -> int {
         alloc.reg_of[a.0 as usize] = Some(0);
         alloc.reg_of[b.0 as usize] = Some(1);
         alloc.reg_of[r.0 as usize] = Some(1);
-        assert!(check_alloc(&f, &live, &alloc).is_err());
+        assert!(check_alloc(&f, &live, &alloc, &Fusion::default()).is_err());
 
         let f = first("fn f(a: int) -> int { return -a; }");
         let (bi, ii) = find_inst(&f, |k| matches!(k, InstKind::Neg(_)));
@@ -1085,7 +1110,7 @@ fn fib(n: int) -> int {
         };
         alloc.reg_of[a.0 as usize] = Some(0);
         alloc.reg_of[r.0 as usize] = Some(0);
-        assert!(check_alloc(&f, &live, &alloc).is_err());
+        assert!(check_alloc(&f, &live, &alloc, &Fusion::default()).is_err());
     }
 
     #[test]
@@ -1101,8 +1126,8 @@ fn fib(n: int) -> int {
         let (bi, ii) = find_inst(&f, |k| matches!(k, InstKind::Cmp(..)));
         let r = f.blocks[bi.0 as usize].insts[ii].result.expect("result");
         let live = Liveness::compute(&f);
-        let mut alloc = allocate(&f, &live);
+        let mut alloc = allocate(&f, &live, &Fusion::default());
         alloc.reg_of[r.0 as usize] = None;
-        assert!(check_alloc(&f, &live, &alloc).is_err());
+        assert!(check_alloc(&f, &live, &alloc, &Fusion::default()).is_err());
     }
 }
