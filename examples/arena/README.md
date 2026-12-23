@@ -6,11 +6,14 @@ bring a ravager, and a cleared wave gives XP, food and healing.
 
 ## Play
 
+Download [arena-datapack.zip](https://github.com/NarenDawar/scorch/releases/latest/download/arena-datapack.zip),
+or build it yourself:
+
 ```sh
 cargo run --release -p scorch-cli -- build examples/arena -o out/arena --ns arena
 ```
 
-Copy the `out/arena` folder into your world's `datapacks` folder and run `/reload`.
+Copy the zip or the `out/arena` folder into your world's `datapacks` folder and run `/reload`.
 Stand on open, fairly flat ground, not in Peaceful, with your gear on.
 
 - `/trigger arena.play` starts a fight. It works without cheats. Everybody within 16
