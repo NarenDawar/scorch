@@ -1,0 +1,82 @@
+:root {
+  --ground: #17100e; --panel: #241814; --line: #4a342b;
+  --ink: #f3e9e2; --soft: #cbb8ad; --ember: #f99a1f; --glow: #ffc46b;
+  color-scheme: dark; accent-color: var(--ember); scrollbar-color: #6b4a3a var(--ground);
+}
+* { box-sizing: border-box; }
+::selection { background: var(--ember); color: var(--ground); }
+:focus-visible { outline: 3px solid var(--glow); outline-offset: 3px; }
+html { scroll-padding-top: 1rem; -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--ground); color: var(--ink);
+  font: 1.0625rem/1.65 "Segoe UI", system-ui, -apple-system, "Helvetica Neue", sans-serif; }
+header, main, footer { width: min(100% - 2.5rem, 70rem); margin-inline: auto; }
+a { color: var(--glow); text-underline-offset: .2em; text-decoration-thickness: 1px; }
+a:hover { text-decoration-thickness: 2px; }
+h1, h2, h3 { line-height: 1.15; text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(2rem, 1.4rem + 2.4vw, 3.1rem); letter-spacing: -.02em; }
+h2 { font-size: clamp(1.5rem, 1.2rem + 1.2vw, 2.1rem); letter-spacing: -.015em; }
+h3 { font-size: 1.15rem; }
+p { margin: .9rem 0; max-width: 68ch; }
+code, pre { font-family: ui-monospace, "Cascadia Code", Consolas, Menlo, monospace; font-variant-ligatures: none; }
+code { font-size: .9em; }
+pre { margin: 0; padding: 1.1rem 1.25rem; background: var(--panel); overflow-x: auto;
+  font-size: .875rem; line-height: 1.6; tab-size: 4; }
+pre code { font-size: inherit; }
+.k { color: #ff9b7a; } .s { color: #ffd98a; } .n { color: #f7b733; } .c { color: #ab9588; }
+figure { margin: 0; min-width: 0; }
+figcaption { color: var(--soft); font-size: .95rem; }
+table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { padding: .45rem .9rem .45rem 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--soft); font-weight: 600; }
+
+header { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1.5rem; padding-block: 1.1rem; }
+header img { display: block; }
+header nav { display: flex; flex-wrap: wrap; gap: .25rem 1.4rem; margin-left: auto; }
+header nav a, footer a { color: var(--ink); }
+[aria-current] { color: var(--glow) !important; }
+
+.home section { padding-block: clamp(2.5rem, 6vw, 5rem); }
+.home section + section { border-top: 1px solid var(--line); }
+.hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 2.5rem 4rem; align-items: center; }
+.wordmark { width: min(100%, 26rem); height: auto; margin-bottom: 1.8rem; image-rendering: pixelated; }
+.lead { font-size: 1.2rem; line-height: 1.55; color: var(--soft); }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: .8rem 1.5rem; margin-top: 1.6rem; }
+.button { background: var(--ember); color: #1d0f08; font-weight: 700; text-decoration: none; padding: .7rem 1.2rem; }
+.button:hover { background: var(--glow); }
+.button:active { background: #e8851a; }
+.note { color: var(--soft); font-size: .95rem; }
+.burn pre { padding-bottom: 3.6rem; }
+.flames { height: 64px; margin-top: -64px; position: relative; background: url(assets/flames.svg) repeat-x 0 0 / 480px 192px;
+  image-rendering: pixelated; animation: flicker .6s steps(3) infinite; }
+.burn .ash { background: #f7b733; color: #1d0f08; padding-block: 1rem; font-weight: 600; }
+.burn .ash span { color: inherit; }
+.burn figcaption { margin-top: .9rem; }
+@keyframes flicker { to { background-position-y: -192px; } }
+@media (prefers-reduced-motion: reduce) { .flames { animation: none; } }
+.pair { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 6fr); gap: 1.5rem; margin-block: 1.8rem; }
+.pair figure { display: flex; flex-direction: column; }
+.pair figcaption { margin-bottom: .5rem; }
+.pair pre { flex: 1; }
+.split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 2rem 4rem; }
+.split table { width: 100%; }
+.split th + th, .split td + td { text-align: right; padding-right: 0; }
+.ways { display: grid; grid-template-columns: 1fr 1fr; gap: 2rem 4rem; margin-top: 1.6rem; }
+.ways > div { min-width: 0; }
+.questions h3 { margin-top: 1.9rem; }
+.questions h3 + p { margin-top: .4rem; }
+
+.doc { max-width: 52rem; margin-inline: 0; padding-block: 2rem 4rem; }
+.doc h2 { margin-top: 2.8rem; font-size: 1.55rem; }
+.doc h1 + p { font-size: 1.15rem; color: var(--soft); }
+.doc h2 + p { margin-top: .6rem; }
+.doc pre, .doc .scroll { margin-block: 1.2rem; }
+.scroll { overflow-x: auto; }
+.doc li { margin-block: .4rem; max-width: 66ch; }
+.doc :not(pre) > code { background: var(--panel); padding: .1em .35em; overflow-wrap: anywhere; }
+footer { border-top: 1px solid var(--line); padding-block: 2rem 3rem; color: var(--soft); }
+footer nav { display: flex; flex-wrap: wrap; gap: .4rem 1.5rem; }
+
+@media (max-width: 56rem) {
+  .hero, .pair, .split, .ways { grid-template-columns: minmax(0, 1fr); }
+  header nav { margin-left: 0; }
+}

@@ -131,3 +131,9 @@ python scripts/release.py
 
 It writes the two release downloads to `target/release-files`. Keep their names: the
 README links to them.
+
+## Website
+
+`python scripts/site.py` builds the website from `site/` and the Markdown docs into
+`target/site` (it needs `pip install markdown-it-py`). GitHub publishes it on every push
+to master that changes one of those files. A new docs page needs an entry in `PAGES`.

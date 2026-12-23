@@ -1,21 +1,26 @@
-<p align="center">
+<h1 align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/wordmark-dark.svg">
-    <img src="docs/assets/wordmark-light.svg" alt="Scorch" width="456">
+    <img src="docs/assets/wordmark-light.svg" alt="Scorch: a programming language for Minecraft datapacks" width="456">
   </picture>
-</p>
+</h1>
 
 <p align="center">
-  <b>A small typed language that compiles to Minecraft datapacks.</b><br>
+  <b>A programming language that compiles to Minecraft datapacks.</b><br>
   Write functions, loops and arrays. Get about as few commands as a careful hand-written pack.
 </p>
 
 <p align="center">
+  <a href="https://narendawar.github.io/scorch/">Website</a> ·
   <a href="docs/language.md">Language</a> ·
   <a href="examples/arena">Example game</a> ·
   <a href="#benchmarks">Benchmarks</a> ·
   <a href="docs/development.md">Development</a>
 </p>
+
+Scorch is a small typed language and an optimizing compiler, written in Rust, for
+Minecraft Java 26.4.1. It turns `.sco` source files into `.mcfunction` files, so you don't
+have to write scoreboard math, `execute` chains and macros by hand.
 
 You write this:
 
@@ -108,15 +113,33 @@ Every test program and benchmark also runs on a real Minecraft 26.4.1 server, an
 results must match the simulator. Randomly generated programs check that the optimizer
 never changes what a program does.
 
+## Questions
+
+**Do players need a mod?** No. The output is a normal datapack for vanilla Minecraft Java.
+
+**Which versions work?** Only Java 26.4.1 (pack format 129) is supported and tested.
+Bedrock Edition has no datapacks.
+
+**Can I still use normal commands?** Yes. `run "..."` takes any command. Selecting entities
+with `as` and `at` always goes through it, because Scorch has no syntax for that yet.
+
+**What are the alternatives?** Other languages that compile to datapacks include
+[Cobble](https://github.com/deveworld/cobble) (Python-like),
+[JMC](https://pypi.org/project/jmcfunction/) (JavaScript-like),
+[MCFPP](https://github.com/MinecraftFunctionPlusPlus/MCFPP) (C-like, object-oriented) and
+[Shulkerscript](https://docs.rs/crate/shulkerscript/latest). Scorch focuses on running few
+commands, and on checking its results against the real game.
+
 ## Documentation
 
 | Page | What is in it |
 |---|---|
 | [Language](docs/language.md) | Exported functions, values in commands, arrays, recursion, limitations |
+| [Minecraft command facts](docs/command-facts.md) | Scoreboard rounding, command limits and costs, measured |
 | [Errors](docs/errors.md) | Every diagnostic code |
 | [Development](docs/development.md) | Optimization levels, benchmarks, tests |
 | [Code generation](docs/codegen.md) | How programs become commands |
-| [Semantics](docs/semantics.md) | How the game's commands behave, as measured |
+| [Semantics](docs/semantics.md) | The raw measurements behind the facts page |
 
 ## License
 
