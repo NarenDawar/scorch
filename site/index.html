@@ -1,0 +1,106 @@
+<section class="hero">
+  <div>
+    <img class="wordmark" src="assets/wordmark-dark.svg" alt="Scorch" width="456" height="78">
+    <h1>A programming language for Minecraft datapacks</h1>
+    <p class="lead">Write functions, loops and arrays. Scorch compiles them to a normal vanilla
+      datapack that runs about as few commands as one written carefully by hand.</p>
+    <p class="actions">
+      <a class="button" href="https://github.com/NarenDawar/scorch/releases/latest/download/scorch-windows-x64.zip">Download for Windows</a>
+      <a href="https://github.com/NarenDawar/scorch">Source on GitHub</a>
+    </p>
+    <p class="note">Free and open source. For Minecraft Java 26.4.1.</p>
+  </div>
+  <figure class="burn">
+<pre data-lang="sco">export fn main() {
+    score("#result", "test") = sum_squares(10);
+}
+
+fn sum_squares(n: int) -> int {
+    var total = 0;
+    for i in 0..n { total += i * i; }
+    return total;
+}</pre>
+    <div class="flames" aria-hidden="true"></div>
+<pre class="ash" data-lang="mcfunction">scoreboard players set #result test 285</pre>
+    <figcaption>All of <code>main</code> is known at compile time, so one command is left.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>Skip the scoreboard plumbing</h2>
+  <p>Put a value into any command with braces. Scorch does the math, picks between a plain
+    command and a macro, and writes the extra files.</p>
+  <div class="pair">
+    <figure>
+      <figcaption>Scorch</figcaption>
+<pre data-lang="sco">export fn reward(wave: int) {
+    let xp = 20 + wave * 10;
+    run "experience add @a {xp} points";
+}</pre>
+    </figure>
+    <figure>
+      <figcaption>The datapack it writes</figcaption>
+<pre data-lang="mcfunction"># reward.mcfunction
+scoreboard players operation $f0.r0 __demo = $reward.arg0 __demo
+scoreboard players operation $f0.r0 __demo *= $c.10 __demo
+scoreboard players add $f0.r0 __demo 20
+execute store result storage demo:__ m.v0 int 1 run scoreboard players get $f0.r0 __demo
+function demo:__/f0/m0 with storage demo:__ m
+
+# __/f0/m0.mcfunction
+$experience add @a $(v0) points</pre>
+    </figure>
+  </div>
+  <p>You also get recursion, arrays that survive restarts, helpful error messages, and a
+    simulator that runs a function and counts its commands without opening the game.
+    The <a href="language/">language guide</a> covers the details.</p>
+</section>
+
+<section class="split">
+  <div>
+    <h2>Close to hand-written</h2>
+    <p>Each benchmark also exists as a hand-written pack. The table counts the commands both
+      versions run, so lower is better. Ten of the twelve are within 2% of the hand-written
+      pack or beat it.</p>
+    <p>Every benchmark and test program also runs on a real Minecraft server, and the results
+      have to match.</p>
+  </div>
+  <!-- benchmarks -->
+</section>
+
+<section>
+  <h2>Try it</h2>
+  <div class="ways">
+    <div>
+      <h3>Play the example game</h3>
+      <p><a href="arena/">Arena</a> is a ten-wave survival game written in Scorch. Put
+        <a href="https://github.com/NarenDawar/scorch/releases/latest/download/arena-datapack.zip">arena-datapack.zip</a>
+        in your world's <code>datapacks</code> folder, then run:</p>
+<pre data-lang="mcfunction">/reload
+/trigger arena.play</pre>
+    </div>
+    <div>
+      <h3>Compile your own datapack</h3>
+      <p>Unpack <a href="https://github.com/NarenDawar/scorch/releases/latest/download/scorch-windows-x64.zip">scorch-windows-x64.zip</a>,
+        open a terminal in that folder, and build an example. On Mac and Linux,
+        <a href="https://github.com/NarenDawar/scorch#quick-start">build from source</a>.</p>
+<pre>.\scorch build examples\arena -o out\arena --ns arena</pre>
+    </div>
+  </div>
+</section>
+
+<section class="questions">
+  <h2>Questions</h2>
+  <h3>Do players need a mod?</h3>
+  <p>No. The output is a normal datapack for vanilla Minecraft Java.</p>
+  <h3>Which Minecraft versions work?</h3>
+  <p>Only Java 26.4.1 (pack format 129) is supported and tested. Bedrock Edition has no
+    datapacks.</p>
+  <h3>Can I still use normal commands?</h3>
+  <p>Yes. <code>run "..."</code> takes any command. Selecting entities with <code>as</code> and
+    <code>at</code> always goes through it, because Scorch has no syntax for that yet.</p>
+  <h3>Why count commands?</h3>
+  <p>Minecraft limits how many commands one run may execute, and fewer commands usually means
+    less work each tick. <a href="command-facts/">What each command costs</a> is measured on a
+    real server.</p>
+</section>
